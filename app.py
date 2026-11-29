@@ -1,12 +1,13 @@
 # app.py
-import os, uuid, time
+import os, uuid, time, traceback
 from functools import wraps
 from flask import (
     Flask, request, render_template, jsonify, redirect,
     url_for, session, send_from_directory,
 )
 from config import (
-    SECRET_KEY, APP_PASSWORD, UPLOADS_DIR, DEFAULT_ALERT_TEXT, DEFAULT_PREFIX,
+    SECRET_KEY, APP_PASSWORD, UPLOADS_DIR, SESSIONS_DIR,
+    DEFAULT_ALERT_TEXT, DEFAULT_PREFIX,
     MAX_PHOTOS, PHOTO_ROTATION_MODES, DEFAULT_ROTATION_MODE,
 )
 from utils import (
@@ -17,8 +18,27 @@ from bot_manager import bot_manager
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
-ensure_dirs()
-os.makedirs(UPLOADS_DIR, exist_ok=True)
+
+# ---- Startup dirs ----
+try:
+    ensure_dirs()
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
+    print(f"[startup] dirs OK · sessions={SESSIONS_DIR} · uploads={UPLOADS_DIR}", flush=True)
+except Exception as e:
+    print(f"[startup] dir error: {e}", flush=True)
+    traceback.print_exc()
+
+
+# ---- Global error handler ----
+@app.errorhandler(Exception)
+def handle_error(e):
+    tb = traceback.format_exc()
+    print("=== UNHANDLED ERROR ===", flush=True)
+    print(tb, flush=True)
+    return (
+        "<pre style='color:#ff5c8a;background:#0a0a14;padding:20px;"
+        "font-family:monospace;white-space:pre-wrap;'>" + tb + "</pre>"
+    ), 500
 
 
 def login_required(f):
@@ -34,6 +54,11 @@ def _ext(name):
     if "." in name:
         return "." + name.rsplit(".", 1)[1].lower()
     return ".jpg"
+
+
+@app.route("/healthz")
+def healthz():
+    return "ok", 200
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -72,9 +97,6 @@ def dashboard(sid):
     return render_template("dashboard.html", session_id=sid)
 
 
-# ============================================================
-# START — multi-photo upload
-# ============================================================
 @app.route("/api/start", methods=["POST"])
 @login_required
 def api_start():
@@ -98,19 +120,17 @@ def api_start():
         updir = os.path.join(UPLOADS_DIR, sid)
         os.makedirs(updir, exist_ok=True)
 
-        # Multi photo upload (name="photos")
         photos = []
         files = request.files.getlist("photos") or []
         files = [f for f in files if f and f.filename]
         if len(files) > MAX_PHOTOS:
-            return jsonify({"error": f"Max {MAX_PHOTOS} photos allowed"}), 400
+            return jsonify({"error": f"Max {MAX_PHOTOS} photos"}), 400
 
         for i, f in enumerate(files):
             p = os.path.join(updir, f"photo_{int(time.time())}_{i}{_ext(f.filename)}")
             f.save(p)
             photos.append(p)
 
-        # Backward compat (photo1/photo2 single inputs)
         if not photos:
             for key in ("photo1", "photo2"):
                 if key in request.files and request.files[key].filename:
@@ -125,8 +145,8 @@ def api_start():
             "prefix": prefix,
             "alert_text": alert_text,
             "cookies": cookies,
-            "photos": photos,                # NEW list
-            "rotation_mode": rotation_mode,  # NEW
+            "photos": photos,
+            "rotation_mode": rotation_mode,
         }
 
         try:
@@ -171,13 +191,9 @@ def api_command(sid):
     return jsonify({"ok": ok})
 
 
-# ============================================================
-# PHOTO MANAGEMENT APIs (NEW)
-# ============================================================
 @app.route("/api/photos/<sid>", methods=["POST"])
 @login_required
 def api_add_photos(sid):
-    """Running session me extra photos add karo."""
     inst = bot_manager.get(sid)
     if not inst:
         return jsonify({"ok": False, "error": "not running"}), 404
@@ -201,7 +217,7 @@ def api_add_photos(sid):
 
     inst.add_photos(saved)
     try:
-        save_session(sid, inst.s)   # persist
+        save_session(sid, inst.s)
     except Exception:
         pass
     return jsonify({"ok": True, "added": len(saved), "total": len(inst._photos())})
@@ -213,17 +229,20 @@ def api_delete_photo(sid, filename):
     inst = bot_manager.get(sid)
     if not inst:
         return jsonify({"ok": False, "error": "not running"}), 404
-    # Security: only allow file inside session dir
     safe_name = os.path.basename(filename)
     path = os.path.join(UPLOADS_DIR, sid, safe_name)
     if not os.path.exists(path):
         return jsonify({"ok": False, "error": "not found"}), 404
     ok = inst.remove_photo(path)
     if ok:
-        try: os.remove(path)
-        except Exception: pass
-        try: save_session(sid, inst.s)
-        except Exception: pass
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        try:
+            save_session(sid, inst.s)
+        except Exception:
+            pass
     return jsonify({"ok": ok})
 
 
@@ -238,8 +257,10 @@ def api_rotation(sid):
     if mode not in PHOTO_ROTATION_MODES:
         return jsonify({"ok": False, "error": "bad mode"}), 400
     inst.set_rotation(mode)
-    try: save_session(sid, inst.s)
-    except Exception: pass
+    try:
+        save_session(sid, inst.s)
+    except Exception:
+        pass
     return jsonify({"ok": True, "mode": mode})
 
 
@@ -268,11 +289,6 @@ def api_restore(sid):
 @login_required
 def serve_upload(path):
     return send_from_directory(UPLOADS_DIR, path)
-
-
-@app.route("/healthz")
-def healthz():
-    return "ok", 200
 
 
 if __name__ == "__main__":
