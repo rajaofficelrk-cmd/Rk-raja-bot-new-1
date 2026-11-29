@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Login — RK RAJA XWD</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div style="max-width:380px;margin:8vh auto 0;">
+  <div class="glass">
+    <h1 class="gradient-title">👑 RK RAJA XWD 👑</h1>
+    <p class="sub">Secure Panel Login</p>
+    <form method="POST">
+      <label>Password</label>
+      <input type="password" name="password" required autofocus>
+      <button class="btn" type="submit">🔓 Login</button>
+      {% if error %}<div id="status" class="err">{{ error }}</div>{% endif %}
+    </form>
+  </div>
+</div>
+</body>
+</html>
