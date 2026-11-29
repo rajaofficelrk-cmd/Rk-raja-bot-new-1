@@ -1,20 +1,20 @@
 # utils.py
-import os, json, base64, time
+import os, json, time
 from cryptography.fernet import Fernet
 from config import COOKIE_ENC_KEY, SESSIONS_DIR
 
-# ---------- Encryption ----------
 def _fernet():
-    return Fernet(COOKIE_ENC_KEY.encode() if isinstance(COOKIE_ENC_KEY, str) else COOKIE_ENC_KEY)
+    key = COOKIE_ENC_KEY.encode() if isinstance(COOKIE_ENC_KEY, str) else COOKIE_ENC_KEY
+    return Fernet(key)
 
-def encrypt_json(data: dict) -> bytes:
+def encrypt_json(data):
     return _fernet().encrypt(json.dumps(data).encode())
 
-def decrypt_json(blob: bytes) -> dict:
+def decrypt_json(blob):
     return json.loads(_fernet().decrypt(blob).decode())
 
-# ---------- Cookie Normalizer ----------
 def normalize_cookies(raw):
+    """Accept dict / list / JSON string. Returns dict with c_user+xs or None."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -38,19 +38,17 @@ def normalize_cookies(raw):
 
     return None
 
-# ---------- Session Store ----------
 def ensure_dirs():
     os.makedirs(SESSIONS_DIR, exist_ok=True)
 
-def save_session(session_id: str, payload: dict):
+def save_session(session_id, payload):
     ensure_dirs()
-    blob = encrypt_json(payload)
     path = os.path.join(SESSIONS_DIR, f"{session_id}.enc")
     with open(path, "wb") as f:
-        f.write(blob)
+        f.write(encrypt_json(payload))
     return path
 
-def load_session(session_id: str):
+def load_session(session_id):
     path = os.path.join(SESSIONS_DIR, f"{session_id}.enc")
     if not os.path.exists(path):
         return None
@@ -60,7 +58,7 @@ def load_session(session_id: str):
     except Exception:
         return None
 
-def delete_session(session_id: str):
+def delete_session(session_id):
     path = os.path.join(SESSIONS_DIR, f"{session_id}.enc")
     if os.path.exists(path):
         try:
@@ -70,8 +68,10 @@ def delete_session(session_id: str):
 
 def list_sessions():
     ensure_dirs()
-    return [f[:-4] for f in os.listdir(SESSIONS_DIR) if f.endswith(".enc")]
+    try:
+        return [f[:-4] for f in os.listdir(SESSIONS_DIR) if f.endswith(".enc")]
+    except Exception:
+        return []
 
-# ---------- Log helper ----------
 def now_hms():
     return time.strftime("%H:%M:%S")
