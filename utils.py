@@ -1,5 +1,5 @@
 # utils.py
-import os, json, time
+import os, json, time, base64
 from cryptography.fernet import Fernet
 from config import COOKIE_ENC_KEY, SESSIONS_DIR
 
@@ -13,31 +13,136 @@ def encrypt_json(data):
 def decrypt_json(blob):
     return json.loads(_fernet().decrypt(blob).decode())
 
-def normalize_cookies(raw):
-    """Accept dict / list / JSON string. Returns dict with c_user+xs or None."""
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except Exception:
-            return None
 
-    if isinstance(raw, dict):
-        cookies = {k: v for k, v in raw.items() if isinstance(v, str)}
-        if "c_user" in cookies and "xs" in cookies:
-            return cookies
+# ============================================================
+# UNIVERSAL COOKIE NORMALIZER
+# Supports: dict, list[name/value], list[key/value], wrapped,
+#           cookie header string, Netscape-ish formats
+# ============================================================
+def _extract_pairs(item):
+    """Ek item se (name, value) nikalo chahe wo koi bhi format ho."""
+    if not isinstance(item, dict):
+        return None, None
+    name = item.get("name") or item.get("key") or item.get("Name") or item.get("Key")
+    value = item.get("value") or item.get("Value") or item.get("val")
+    if name and value is not None:
+        return str(name), str(value)
+    return None, None
+
+
+def _to_dict_from_list(lst):
+    out = {}
+    for item in lst:
+        name, value = _extract_pairs(item)
+        if name:
+            out[name] = value
+    return out
+
+
+def _parse_cookie_header(s):
+    """Parse 'c_user=123; xs=abc; datr=xyz' into dict."""
+    out = {}
+    for chunk in s.split(";"):
+        chunk = chunk.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def normalize_cookies(raw):
+    """
+    Accept karta hai:
+      1. Dict: {"c_user": "...", "xs": "..."}
+      2. Wrapped: {"cookies": [...]}
+      3. List: [{"name": "c_user", "value": "..."}, ...]
+      4. List: [{"key": "c_user", "value": "..."}, ...]
+      5. Cookie header string: "c_user=...; xs=...; datr=..."
+      6. Nested: {"c_user": {"value": "..."}}
+    Returns: dict with at least c_user + xs, ya None
+    """
+    if raw is None:
         return None
 
-    if isinstance(raw, list):
+    # If raw is a string
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return None
+        # Try JSON first
+        if raw.startswith("{") or raw.startswith("["):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                # JSON fail — maybe cookie header string
+                d = _parse_cookie_header(raw)
+                return d if "c_user" in d and "xs" in d else None
+        else:
+            # Cookie header string
+            d = _parse_cookie_header(raw)
+            return d if "c_user" in d and "xs" in d else None
+
+    # If raw is a dict
+    if isinstance(raw, dict):
+        # Wrapped case: {"cookies": [...]}
+        if "cookies" in raw and isinstance(raw["cookies"], list):
+            return normalize_cookies(raw["cookies"])
+
+        # Nested case: {"c_user": {"value": "123"}, ...}
         out = {}
-        for item in raw:
-            if isinstance(item, dict) and "name" in item and "value" in item:
-                out[item["name"]] = item["value"]
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                vv = v.get("value") or v.get("val")
+                if vv is not None:
+                    out[str(k)] = str(vv)
+            elif isinstance(v, (str, int, float)):
+                out[str(k)] = str(v)
+
+        # Also handle case where dict has "name"/"value" itself
+        if "name" in out and "value" in out:
+            nm, val = out.get("name"), out.get("value")
+            d = {nm: val}
+            return d if "c_user" in d and "xs" in d else None
+
+        if "c_user" in out and "xs" in out:
+            return out
+        return None
+
+    # If raw is a list
+    if isinstance(raw, list):
+        out = _to_dict_from_list(raw)
         if "c_user" in out and "xs" in out:
             return out
         return None
 
     return None
 
+
+# ============================================================
+# Convert dict → fbchat-muqit compatible list format
+# ============================================================
+def cookies_to_c3c_list(cookies_dict):
+    """
+    fbchat-muqit expects list: [{"name": "...", "value": "...", "domain": "...", ...}]
+    Ye function dict ko us format me convert karta hai.
+    """
+    result = []
+    for name, value in cookies_dict.items():
+        result.append({
+            "name": name,
+            "value": str(value),
+            "domain": ".facebook.com",
+            "path": "/",
+            "secure": True,
+            "httpOnly": False,
+        })
+    return result
+
+
+# ============================================================
+# Session disk storage (encrypted)
+# ============================================================
 def ensure_dirs():
     os.makedirs(SESSIONS_DIR, exist_ok=True)
 
