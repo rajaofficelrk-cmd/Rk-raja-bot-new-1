@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RK RAJA XWD — Messenger Bot</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .photo-grid {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;
+  }
+  .photo-grid .thumb {
+    position: relative;
+    width: 64px; height: 64px;
+    border-radius: 10px; overflow: hidden;
+    border: 1px solid #2b3a5c;
+    background: #0d0d1a;
+  }
+  .photo-grid .thumb img {
+    width: 100%; height: 100%; object-fit: cover;
+  }
+  .photo-grid .thumb .num {
+    position: absolute; top: 2px; left: 2px;
+    background: rgba(0,212,255,0.85); color: #000;
+    font-size: 10px; font-weight: 800;
+    padding: 1px 5px; border-radius: 6px;
+  }
+  .hint { font-size: 11px; color: #667; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div style="max-width:600px;margin:0 auto;">
+  <div class="glass">
+    <h1 class="gradient-title">👑 RK RAJA XWD 👑</h1>
+    <p class="sub">Multi-Photo Messenger Bot · Secure Panel</p>
+
+    <form id="form" onsubmit="return startBot(event)" enctype="multipart/form-data">
+      <label>Admin UID</label>
+      <input name="uid" placeholder="100012345678901" required>
+
+      <label>C3C Cookies (JSON)</label>
+      <textarea name="cookies" placeholder='{"c_user":"...","xs":"...","datr":"..."}' required></textarea>
+
+      <label>Bot Prefix</label>
+      <input name="prefix" value="{{ default_prefix }}" maxlength="3">
+
+      <label>Alert Message</label>
+      <input name="alert_text" value="{{ default_alert }}">
+
+      <label>Photos (Multiple — max {{ max_photos }})</label>
+      <input type="file" name="photos" accept="image/*" multiple id="photoInput">
+      <div class="hint">💡 Har alert par ek photo rotate hogi</div>
+      <div class="photo-grid" id="preview"></div>
+
+      <label>Photo Rotation Mode</label>
+      <select name="rotation_mode">
+        <option value="random" {% if default_rotation=='random' %}selected{% endif %}>🎲 Random (har baar koi bhi)</option>
+        <option value="sequential" {% if default_rotation=='sequential' %}selected{% endif %}>➡️ Sequential (1, 2, 3, 1...)</option>
+      </select>
+
+      <button class="btn" id="btn" type="submit">🚀 Start Bot</button>
+    </form>
+    <div id="status"></div>
+  </div>
+
+  <div class="glass" style="margin-top:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span class="k">📋 Stored Sessions</span>
+      <a href="/logout" style="color:#ff5c8a;font-size:12px;text-decoration:none;">Logout</a>
+    </div>
+    <div id="sessions" style="margin-top:8px;font-size:13px;"></div>
+  </div>
+</div>
+
+<script>
+const photoInput = document.getElementById("photoInput");
+photoInput.addEventListener("change", function() {
+  const preview = document.getElementById("preview");
+  preview.innerHTML = "";
+  Array.from(this.files).forEach((f, i) => {
+    const wrap = document.createElement("div");
+    wrap.className = "thumb";
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(f);
+    const num = document.createElement("span");
+    num.className = "num";
+    num.textContent = i + 1;
+    wrap.appendChild(img); wrap.appendChild(num);
+    preview.appendChild(wrap);
+  });
+});
+
+async function startBot(e) {
+  e.preventDefault();
+  const btn = document.getElementById("btn");
+  const s = document.getElementById("status");
+  btn.disabled = true;
+  s.className = "wait"; s.innerText = "⏳ Starting...";
+  const fd = new FormData(document.getElementById("form"));
+  try {
+    const r = await fetch("/api/start", { method: "POST", body: fd });
+    const d = await r.json();
+    if (d.error) {
+      s.className = "err"; s.innerText = "❌ " + d.error;
+      btn.disabled = false;
+    } else {
+      s.className = "ok";
+      s.innerText = `✅ Started! ${d.photos || 0} photo(s) loaded. Redirecting...`;
+      setTimeout(() => window.location.href = "/dashboard/" + d.session_id, 1000);
+    }
+  } catch (err) {
+    s.className = "err"; s.innerText = "❌ " + err.message;
+    btn.disabled = false;
+  }
+  return false;
+}
+
+async function loadSessions() {
+  try {
+    const r = await fetch("/api/sessions");
+    const d = await r.json();
+    const box = document.getElementById("sessions");
+    const rows = [];
+    (d.live || []).forEach(s => {
+      rows.push(`<div class="row"><span>🟢 <b>${s.session_id}</b> · ${s.status} · 📸${s.photos_count||0}</span>
+        <a href="/dashboard/${s.session_id}" style="color:#00d4ff;">Open</a></div>`);
+    });
+    (d.stored || []).forEach(sid => {
+      if (!(d.live || []).find(x => x.session_id === sid)) {
+        rows.push(`<div class="row"><span>💾 ${sid} · stopped</span>
+          <button class="btn small" onclick="restore('${sid}')">Restore</button></div>`);
+      }
+    });
+    box.innerHTML = rows.length ? rows.join("") : "<i style='color:#667'>No sessions</i>";
+  } catch (e) {}
+}
+async function restore(sid) {
+  await fetch("/api/restore/" + sid, {method:"POST"});
+  loadSessions();
+}
+loadSessions();
+</script>
+</body>
+</html>
