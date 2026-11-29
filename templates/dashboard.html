@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard — RK RAJA XWD</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .photo-grid {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;
+  }
+  .photo-grid .thumb {
+    position: relative;
+    width: 64px; height: 64px;
+    border-radius: 10px; overflow: hidden;
+    border: 1px solid #2b3a5c;
+    background: #0d0d1a;
+  }
+  .photo-grid .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  .photo-grid .thumb .del {
+    position: absolute; top: 2px; right: 2px;
+    background: rgba(255,0,102,0.9); color: #fff;
+    border: none; border-radius: 50%;
+    width: 18px; height: 18px; line-height: 1;
+    font-size: 12px; cursor: pointer;
+    padding: 0;
+  }
+  .mode-row { display: flex; gap: 6px; margin-top: 8px; }
+  .mode-row button {
+    flex: 1; padding: 8px;
+    border-radius: 10px;
+    border: 1px solid #2b3a5c;
+    background: #0d0d1a;
+    color: #a8ffcf;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .mode-row button.active {
+    background: linear-gradient(90deg, #00d4ff, #ff00cc);
+    color: #fff;
+    border: none;
+  }
+</style>
+</head>
+<body>
+<div style="max-width:700px;margin:0 auto;">
+  <div class="glass">
+    <h1 class="gradient-title">👑 LIVE DASHBOARD 👑</h1>
+    <p class="sub">Session: <span class="v">{{ session_id }}</span></p>
+
+    <div class="row"><span class="k">Status</span><span id="st" class="status-run">starting…</span></div>
+    <div class="row"><span class="k">Admin UID</span><span class="v" id="uid">-</span></div>
+    <div class="row"><span class="k">Prefix</span><span class="v" id="pfx">-</span></div>
+    <div class="row"><span class="k">Locks</span><span class="v" id="locks">0</span></div>
+    <div class="row"><span class="k">Modules</span><span class="v" id="mods">none</span></div>
+    <div class="row"><span class="k">Uptime</span><span class="v" id="up">0s</span></div>
+
+    <!-- COMMAND BOX -->
+    <label style="margin-top:18px;">📟 Send Command</label>
+    <div class="flex">
+      <input id="cmdInput" placeholder="locktitle My Group / run np1 / stop np1 / testalert">
+      <button class="btn small" onclick="sendCmd()">Send</button>
+    </div>
+
+    <!-- PHOTO MANAGER (NEW) -->
+    <label style="margin-top:20px;">📸 Photos (<span id="photoCount">0</span>)</label>
+    <div class="photo-grid" id="photoGrid"></div>
+
+    <div style="margin-top:10px;">
+      <label>➕ Add More Photos</label>
+      <div class="flex">
+        <input type="file" accept="image/*" multiple id="addPhotos">
+        <button class="btn small" onclick="uploadPhotos()">Upload</button>
+      </div>
+    </div>
+
+    <label style="margin-top:16px;">🔄 Rotation Mode</label>
+    <div class="mode-row">
+      <button id="modeRandom" onclick="setMode('random')">🎲 Random</button>
+      <button id="modeSeq" onclick="setMode('sequential')">➡️ Sequential</button>
+    </div>
+
+    <!-- ACTIONS -->
+    <div class="flex" style="margin-top:18px;">
+      <button class="btn danger" onclick="stopBot()" style="flex:1;">⏹ Stop Bot</button>
+      <a href="/" class="btn" style="flex:1;text-align:center;text-decoration:none;line-height:1.3;">🏠 Home</a>
+    </div>
+
+    <label style="margin-top:18px;">📜 Live Logs</label>
+    <div id="logs"></div>
+  </div>
+</div>
+
+<script>
+const SID = "{{ session_id }}";
+
+function fmtUp(s) {
+  s = s || 0;
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), r = s%60;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${r}s`;
+  return `${r}s`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function renderPhotos(list) {
+  const grid = document.getElementById("photoGrid");
+  grid.innerHTML = "";
+  if (!list || !list.length) {
+    grid.innerHTML = "<i style='color:#667;font-size:12px;'>No photos — text-only alert</i>";
+    return;
+  }
+  list.forEach(name => {
+    const wrap = document.createElement("div");
+    wrap.className = "thumb";
+    const img = document.createElement("img");
+    img.src = `/uploads/${SID}/${name}`;
+    const btn = document.createElement("button");
+    btn.className = "del";
+    btn.textContent = "×";
+    btn.onclick = () => deletePhoto(name);
+    wrap.appendChild(img); wrap.appendChild(btn);
+    grid.appendChild(wrap);
+  });
+}
+
+function updateMode(mode) {
+  document.getElementById("modeRandom").classList.toggle("active", mode === "random");
+  document.getElementById("modeSeq").classList.toggle("active", mode === "sequential");
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/status/" + SID);
+    const d = await r.json();
+    if (d.error) {
+      document.getElementById("st").innerText = "STOPPED/ERROR";
+      document.getElementById("st").className = "status-err";
+      return;
+    }
+    document.getElementById("uid").innerText = d.uid;
+    document.getElementById("pfx").innerText = d.prefix;
+    document.getElementById("locks").innerText = d.locks;
+    document.getElementById("mods").innerText = d.modules_running.length ? d.modules_running.join(", ") : "none";
+    document.getElementById("up").innerText = fmtUp(d.uptime);
+
+    const st = document.getElementById("st");
+    st.innerText = (d.status || "").toUpperCase();
+    st.className = d.status === "running" ? "status-ok"
+                  : d.status === "error" ? "status-err"
+                  : "status-run";
+
+    document.getElementById("photoCount").innerText = d.photos_count || 0;
+    renderPhotos(d.photos || []);
+    updateMode(d.rotation_mode || "random");
+
+    const box = document.getElementById("logs");
+    box.innerHTML = "";
+    (d.logs || []).slice(-60).forEach(l => {
+      const div = document.createElement("div");
+      div.innerHTML = `<span class="t">[${l.t}]</span>${escapeHtml(l.msg)}`;
+      box.appendChild(div);
+    });
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {}
+}
+
+async function sendCmd() {
+  const inp = document.getElementById("cmdInput");
+  const cmd = inp.value.trim();
+  if (!cmd) return;
+  inp.value = "";
+  await fetch("/api/command/" + SID, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ cmd })
+  });
+  setTimeout(refresh, 400);
+}
+
+async function setMode(mode) {
+  await fetch("/api/rotation/" + SID, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ mode })
+  });
+  updateMode(mode);
+}
+
+async function uploadPhotos() {
+  const inp = document.getElementById("addPhotos");
+  if (!inp.files.length) return;
+  const fd = new FormData();
+  Array.from(inp.files).forEach(f => fd.append("photos", f));
+  const r = await fetch("/api/photos/" + SID, { method: "POST", body: fd });
+  const d = await r.json();
+  if (!d.ok) alert("❌ " + (d.error || "fail"));
+  inp.value = "";
+  setTimeout(refresh, 500);
+}
+
+async function deletePhoto(name) {
+  if (!confirm("Delete " + name + "?")) return;
+  await fetch(`/api/photos/${SID}/${encodeURIComponent(name)}`, { method: "DELETE" });
+  setTimeout(refresh, 400);
+}
+
+async function stopBot() {
+  if (!confirm("Bot band karna hai?")) return;
+  await fetch("/api/stop/" + SID, { method: "POST" });
+  setTimeout(() => window.location.href = "/", 800);
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
