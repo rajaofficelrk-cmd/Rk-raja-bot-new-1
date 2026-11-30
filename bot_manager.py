@@ -16,6 +16,9 @@ except Exception as e:
     print(f"[bot_manager] fbchat-muqit NOT available: {e}", flush=True)
 
 
+LIVE_ALERT_TEXT = "🚀 RK RAJA XWD BOT LIVE 🚀\n✅ Bot active hai!\n📖 Guide: `/help`"
+
+
 class BotInstance:
     def __init__(self, settings):
         self.s = settings
@@ -25,9 +28,10 @@ class BotInstance:
         self.loop = None
         self.client = None
         self.thread = None
-        self.running_modules = {}
+        self.running_modules = {}       # {name: task}
         self.locked_titles = {}
         self.locked_nicknames = {}
+        self._flows = {}                # {thread_id: {"step":..., "data":...}}  ← NP menu flow
         self._cmd_queue = []
         self._stop_flag = False
         self.started_at = time.time()
@@ -37,6 +41,7 @@ class BotInstance:
         if self.s.get("rotation_mode") not in PHOTO_ROTATION_MODES:
             self.s["rotation_mode"] = DEFAULT_ROTATION_MODE
 
+    # ---------- Logging ----------
     def log(self, msg):
         line = {"t": now_hms(), "msg": str(msg)}
         self.logs.append(line)
@@ -47,6 +52,7 @@ class BotInstance:
         except Exception:
             pass
 
+    # ---------- Photos ----------
     def _photos(self):
         with self._lock:
             return [p for p in (self.s.get("photos") or []) if p and os.path.exists(p)]
@@ -85,6 +91,7 @@ class BotInstance:
             return True
         return False
 
+    # ---------- Lifecycle ----------
     def start(self):
         self.thread = threading.Thread(target=self._thread_main, daemon=True, name=f"bot-{self.sid}")
         self.thread.start()
@@ -105,11 +112,13 @@ class BotInstance:
             self.log("❌ fbchat-muqit install nahi hai")
             self.status = "error"
             return
+
         cookies = normalize_cookies(self.s.get("cookies"))
         if not cookies:
-            self.log("❌ Cookies invalid (c_user & xs missing)")
+            self.log("❌ Cookies invalid (c_user + xs chahiye)")
             self.status = "error"
             return
+
         try:
             c3c_list = cookies_to_c3c_list(cookies)
             cookie_file = os.path.join(SESSIONS_DIR, f"{self.sid}_cookies.json")
@@ -120,6 +129,7 @@ class BotInstance:
             self.log(f"❌ Cookie write fail: {e}")
             self.status = "error"
             return
+
         login_ok = False
         try:
             self.log("🔑 Login attempt (startSession)...")
@@ -130,8 +140,10 @@ class BotInstance:
                 self.log(f"✅ Logged in as UID {self.client.uid}")
         except Exception as e:
             self.log(f"startSession fail: {e}")
+
         if not login_ok:
             try:
+                self.log("🔑 Fallback login...")
                 self.client = Client(cookies_file_path=cookie_file)
                 if hasattr(self.client, "isLoggedIn") and await self.client.isLoggedIn():
                     login_ok = True
@@ -139,11 +151,17 @@ class BotInstance:
                     self.log(f"✅ Logged in (fallback) UID {self.client.uid}")
             except Exception as e:
                 self.log(f"fallback fail: {e}")
+
         if not login_ok:
-            self.log("❌ Login fail — fresh cookies chahiye")
+            self.log("❌ Login fail — cookies fresh export karo")
             self.status = "error"
             return
+
         self._register_handlers()
+
+        # ✅ Bot live alert — all groups
+        asyncio.create_task(self._broadcast_live())
+
         try:
             await asyncio.gather(self._listen_loop(), self._command_loop())
         except asyncio.CancelledError:
@@ -152,6 +170,28 @@ class BotInstance:
             self.log(f"❌ Loop crash: {e}")
             self.status = "error"
 
+    async def _broadcast_live(self):
+        """All groups me live alert bhejo."""
+        await asyncio.sleep(3)  # login settle hone do
+        try:
+            threads = await self.client.fetchThreadList(limit=30)
+        except Exception as e:
+            self.log(f"live broadcast: fetchThreadList fail: {e}")
+            return
+        count = 0
+        for t in threads or []:
+            try:
+                if getattr(t, "type", None) == ThreadType.GROUP:
+                    res = self.client.sendMessage(LIVE_ALERT_TEXT, t.id, ThreadType.GROUP)
+                    if asyncio.iscoroutine(res):
+                        await res
+                    count += 1
+                    await asyncio.sleep(1.2)
+            except Exception as e:
+                self.log(f"live msg fail {getattr(t, 'id', '?')}: {e}")
+        self.log(f"✅ Live alert sent to {count} groups")
+
+    # ---------- Handlers ----------
     def _register_handlers(self):
         try:
             client = self.client
@@ -185,12 +225,12 @@ class BotInstance:
                 try:
                     if self.client.uid in added_ids:
                         prefix = self.s.get("prefix") or DEFAULT_PREFIX
-                        msg = (f"🤖 **RK RAJA XWD — LIVE** 🤖\n\n"
-                               f"✅ Bot group me active hai!\n\n"
-                               f"📟 Prefix: `{prefix}`\n"
-                               f"📖 Full guide: `{prefix}help`")
-                        await client.sendMessage(msg, thread_id, ThreadType.GROUP)
-                        self.log(f"✅ Live message sent")
+                        await client.sendMessage(
+                            f"🤖 **RK RAJA XWD — LIVE** 🤖\n\n"
+                            f"✅ Bot group me active hai!\n\n"
+                            f"📟 Prefix: `{prefix}` (or `/`)\n"
+                            f"📖 Guide: `/help`",
+                            thread_id, ThreadType.GROUP)
                 except Exception as e:
                     self.log(f"live msg fail: {e}")
             if hasattr(client, "onPeopleAdded"):
@@ -201,14 +241,25 @@ class BotInstance:
                     text = (getattr(message, "text", "") or "").strip()
                     if not text:
                         return
-                    prefix = self.s.get("prefix") or DEFAULT_PREFIX
-                    if not text.startswith(prefix):
-                        return
+                    # 🔒 ONLY ADMIN
                     if str(getattr(message, "author_id", "")) != str(self.s["uid"]):
                         return
-                    await self._handle_command(text[len(prefix):],
-                        getattr(message, "thread_id", None),
-                        getattr(message, "reply_to_id", None))
+                    thread_id = getattr(message, "thread_id", None)
+                    reply_to = getattr(message, "reply_to_id", None)
+
+                    # Active NP flow check first
+                    if thread_id in self._flows:
+                        await self._handle_flow_input(text, thread_id)
+                        return
+
+                    prefix = self.s.get("prefix") or DEFAULT_PREFIX
+                    if text.startswith("/"):
+                        cmd_text = text[1:]
+                    elif text.startswith(prefix):
+                        cmd_text = text[len(prefix):]
+                    else:
+                        return
+                    await self._handle_command(cmd_text, thread_id, reply_to)
                 except Exception as e:
                     self.log(f"msg handler err: {e}")
             if hasattr(client, "onMessage"):
@@ -238,6 +289,7 @@ class BotInstance:
                     self.log(f"cmd fail: {e}")
             await asyncio.sleep(0.4)
 
+    # ---------- Alert ----------
     async def _send_alert(self, thread_id, extra=""):
         if not thread_id:
             return
@@ -248,12 +300,131 @@ class BotInstance:
         try:
             if photo:
                 with open(photo, "rb") as f:
-                    await self.client.sendLocalImage(f, message=text, thread_id=thread_id, thread_type=ThreadType.GROUP)
+                    res = self.client.sendLocalImage(f, message=text, thread_id=thread_id, thread_type=ThreadType.GROUP)
+                    if asyncio.iscoroutine(res):
+                        await res
             else:
-                await self.client.sendMessage(text, thread_id, ThreadType.GROUP)
+                res = self.client.sendMessage(text, thread_id, ThreadType.GROUP)
+                if asyncio.iscoroutine(res):
+                    await res
         except Exception as e:
             self.log(f"alert fail: {e}")
 
+    # ---------- NP Flow ----------
+    async def _start_np_flow(self, thread_id):
+        if not thread_id:
+            return
+        if thread_id in self._flows:
+            await self._reply(thread_id, "⚠️ Ek flow already chal raha hai. `cancel` likho pehle.")
+            return
+        available = []
+        if os.path.isdir(MODULES_DIR):
+            available = sorted([f[:-3] for f in os.listdir(MODULES_DIR) if f.endswith(".py")])
+        if not available:
+            await self._reply(thread_id, "❌ Koi module nahi mila (modules/ folder check karo)")
+            return
+        lines = ["🎯 **NP START** — Module select karo:\n"]
+        for i, m in enumerate(available, 1):
+            lines.append(f"  **{i}.** {m}")
+        lines.append("\n📟 Sirf **number** reply karo (1, 2, 3...)\n❌ `cancel` se exit")
+        self._flows[thread_id] = {"step": "select", "data": {"available": available}}
+        await self._reply(thread_id, "\n".join(lines))
+
+    async def _handle_flow_input(self, text, thread_id):
+        flow = self._flows.get(thread_id)
+        if not flow:
+            return
+        step = flow["step"]
+        data = flow["data"]
+
+        if text.lower() in ("cancel", "exit", "stop"):
+            del self._flows[thread_id]
+            await self._reply(thread_id, "❌ NP flow cancelled")
+            return
+
+        if step == "select":
+            try:
+                idx = int(text) - 1
+                if idx < 0 or idx >= len(data["available"]):
+                    raise ValueError
+                data["module"] = data["available"][idx]
+                flow["step"] = "time"
+                await self._reply(thread_id,
+                    f"✅ Module: **{data['module']}**\n\n"
+                    f"⏱️ Ab **time** dalo (seconds me — e.g. 3, 5, 10)")
+            except Exception:
+                await self._reply(thread_id,
+                    f"❌ Invalid. 1 se {len(data['available'])} ke beech number dalo\n"
+                    f"Ya `cancel` likho")
+
+        elif step == "time":
+            try:
+                t = int(text)
+                if t < 1 or t > 3600:
+                    raise ValueError
+                data["time"] = t
+                flow["step"] = "name"
+                await self._reply(thread_id,
+                    f"✅ Time: **{t}s**\n\n"
+                    f"📝 Ab **name** dalo (session ka display name)")
+            except Exception:
+                await self._reply(thread_id,
+                    "❌ Valid time dalo (1-3600 seconds, e.g. 5)")
+
+        elif step == "name":
+            if not text or len(text) > 50:
+                await self._reply(thread_id, "❌ Valid name (1-50 chars)")
+                return
+            data["name"] = text
+            flow["step"] = "confirm"
+            await self._reply(thread_id,
+                "📋 **CONFIRM**\n"
+                "━━━━━━━━━━━━━━\n"
+                f"• Module: **{data['module']}**\n"
+                f"• Time: **{data['time']}s**\n"
+                f"• Name: **{data['name']}**\n"
+                "━━━━━━━━━━━━━━\n\n"
+                "✅ `start` likho → run\n"
+                "❌ `cancel` likho → exit")
+
+        elif step == "confirm":
+            if text.lower() in ("start", "yes", "ok", "y", "run"):
+                mod = data["module"]
+                t = data["time"]
+                nm = data["name"]
+                del self._flows[thread_id]
+                await self._run_module_with_config(mod, thread_id, t, nm)
+            else:
+                await self._reply(thread_id, "❓ `start` ya `cancel` likho")
+
+    async def _run_module_with_config(self, name, thread_id, time_sec, display_name):
+        path = os.path.join(MODULES_DIR, f"{name}.py")
+        if not os.path.exists(path):
+            await self._reply(thread_id, f"❌ Module `{name}` nahi mila")
+            return
+        if self.running_modules.get(name):
+            await self._reply(thread_id, f"⚠️ `{name}` already running — pehle `stop {name}` karo")
+            return
+        try:
+            spec = importlib.util.spec_from_file_location(f"mod_{name}_{self.sid}", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if not hasattr(mod, "start"):
+                await self._reply(thread_id, f"❌ `{name}` me `start()` nahi hai")
+                return
+            task = asyncio.create_task(
+                mod.start(self.client, thread_id, self.log, time_sec, display_name)
+            )
+            self.running_modules[name] = task
+            await self._reply(thread_id,
+                f"▶️ **{display_name}** started\n"
+                f"• Module: `{name}`\n"
+                f"• Time: {time_sec}s\n"
+                f"⏹️ Stop karne ke liye: `stop {name}`")
+        except Exception as e:
+            await self._reply(thread_id, f"❌ {e}")
+
+    # ---------- Commands ----------
     async def _handle_command(self, raw, thread_id=None, reply_to_id=None):
         raw = (raw or "").strip()
         if not raw:
@@ -265,32 +436,42 @@ class BotInstance:
 
         if cmd in ("help", "h"):
             await self._reply(thread_id, self._help_text(prefix))
+
         elif cmd in ("start", "status"):
             active = len([v for v in self.running_modules.values() if v])
-            msg = (f"👑 RK RAJA XWD 👑\n🟢 ONLINE\n━━━━━━━━━━━━━━\n"
-                   f"🔒 Title locks: {len(self.locked_titles)}\n"
-                   f"👤 Nick locks: {sum(len(v) for v in self.locked_nicknames.values())}\n"
-                   f"⚙️ Modules: {active}\n"
-                   f"📸 Photos: {len(self._photos())}\n"
-                   f"━━━━━━━━━━━━━━\n`{prefix}help` for guide")
+            msg = (
+                "👑 **RK RAJA XWD** 👑\n🟢 ONLINE\n"
+                "━━━━━━━━━━━━━━\n"
+                f"🔒 Title locks: {len(self.locked_titles)}\n"
+                f"👤 Nick locks: {sum(len(v) for v in self.locked_nicknames.values())}\n"
+                f"⚙️ Modules running: {active}\n"
+                f"📸 Photos: {len(self._photos())} ({self.s.get('rotation_mode')})\n"
+                f"👤 Admin UID: `{self.s.get('uid')}`\n"
+                "━━━━━━━━━━━━━━\n"
+                f"📖 `{prefix}help` for guide"
+            )
             await self._reply(thread_id, msg)
+
         elif cmd == "locktitle":
             if not arg or not thread_id:
-                await self._reply(thread_id, f"Usage: {prefix}locktitle <name>")
+                await self._reply(thread_id, f"Usage: `{prefix}locktitle <new name>`")
                 return
             self.locked_titles[thread_id] = arg
             try:
                 await self.client.changeThreadTitle(arg, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Locked: {arg}")
+                await self._reply(thread_id, f"✅ Group name lock: **{arg}**\n🛡️ Auto-revert on change")
             except Exception as e:
                 await self._reply(thread_id, f"❌ {e}")
+
         elif cmd == "unlocktitle":
             if thread_id:
                 self.locked_titles.pop(thread_id, None)
-                await self._reply(thread_id, "🔓 Unlocked")
+                await self._reply(thread_id, "🔓 Group name unlocked")
+
         elif cmd == "nicklock":
             if not arg or not thread_id or not reply_to_id:
-                await self._reply(thread_id, f"Reply kisi msg par, phir `{prefix}nicklock <name>`")
+                await self._reply(thread_id,
+                    f"Reply kisi member ke msg par, phir: `{prefix}nicklock <nickname>`")
                 return
             try:
                 target = (await self.client.fetchMessageInfo(reply_to_id)).author_id
@@ -300,9 +481,10 @@ class BotInstance:
             self.locked_nicknames.setdefault(thread_id, {})[str(target)] = arg
             try:
                 await self.client.changeNickname(arg, target, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Nick lock: {arg}")
+                await self._reply(thread_id, f"✅ Nickname lock: **{arg}**\n🛡️ Auto-revert on change")
             except Exception as e:
                 await self._reply(thread_id, f"❌ {e}")
+
         elif cmd == "nickunlock":
             if not thread_id or not reply_to_id:
                 await self._reply(thread_id, "Reply karke likho `nickunlock`")
@@ -313,78 +495,104 @@ class BotInstance:
                 await self._reply(thread_id, f"❌ {e}")
                 return
             self.locked_nicknames.get(thread_id, {}).pop(target, None)
-            await self._reply(thread_id, "🔓 Nick unlock")
+            await self._reply(thread_id, "🔓 Nickname unlocked")
+
+        elif cmd in ("npstart", "np"):
+            await self._start_np_flow(thread_id)
+
         elif cmd == "run":
+            # quick run without menu (optional)
             if not arg:
-                await self._reply(thread_id, f"Usage: {prefix}run np1")
+                await self._reply(thread_id, f"Menu ke liye: `{prefix}npstart`")
                 return
-            await self._run_module(arg.lower(), thread_id)
+            await self._run_module_with_config(arg.lower(), thread_id, 3, arg)
+
         elif cmd == "stop":
             if not arg:
-                await self._reply(thread_id, f"Usage: {prefix}stop np1")
+                await self._reply(thread_id, f"Usage: `{prefix}stop np1`")
                 return
             await self._stop_module(arg.lower(), thread_id)
+
         elif cmd == "stopall":
             for n in list(self.running_modules.keys()):
                 await self._stop_module(n, thread_id, quiet=True)
-            await self._reply(thread_id, "⏹️ All stopped")
+            await self._reply(thread_id, "⏹️ All modules stopped")
+
         elif cmd == "list":
             files = []
             if os.path.isdir(MODULES_DIR):
                 files = [f[:-3] for f in os.listdir(MODULES_DIR) if f.endswith(".py")]
             running = [k for k, v in self.running_modules.items() if v]
-            await self._reply(thread_id, f"📦 Available: {', '.join(files) or 'none'}\n▶️ Running: {', '.join(running) or 'none'}")
+            await self._reply(thread_id,
+                f"📦 Available: `{', '.join(files) or 'none'}`\n"
+                f"▶️ Running: `{', '.join(running) or 'none'}`")
+
         elif cmd == "testalert":
             await self._send_alert(thread_id, "🧪 Test alert")
+
         else:
-            await self._reply(thread_id, f"❓ Unknown: {cmd}\n`{prefix}help`")
+            await self._reply(thread_id, f"❓ Unknown: `{cmd}`\n`{prefix}help`")
 
     def _help_text(self, prefix):
-        return (f"👑 **RK RAJA XWD — GUIDE** 👑\n━━━━━━━━━━━━━━━━━━\n\n"
-                f"🔒 `{prefix}locktitle <name>` / `{prefix}unlocktitle`\n"
-                f"👤 `{prefix}nicklock <name>` (reply) / `{prefix}nickunlock` (reply)\n"
-                f"⚙️ `{prefix}run np1` / `{prefix}stop np1` / `{prefix}stopall` / `{prefix}list`\n"
-                f"📸 `{prefix}testalert`\n"
-                f"📊 `{prefix}status` / `{prefix}help`")
+        p = prefix
+        return (
+            "👑 **RK RAJA XWD — FULL GUIDE** 👑\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "🔒 **GROUP NAME LOCK**\n"
+            f"  `{p}locktitle <name>` — set + lock\n"
+            f"  `{p}unlocktitle` — unlock\n"
+            "  → Koi change karega to bot revert karega\n"
+            "  → Photo + alert auto-send hoga\n\n"
+            "👤 **NICKNAME LOCK**\n"
+            f"  Kisi member ke msg par reply karo\n"
+            f"  `{p}nicklock <nickname>` — set + lock\n"
+            f"  `{p}nickunlock` — unlock\n"
+            "  → Change hone par revert + alert\n\n"
+            "⚙️ **NP SPAM MODULES**\n"
+            f"  `{p}npstart` — menu kholo\n"
+            "  Flow: Module → Time → Name → Start\n"
+            f"  `{p}stop np1` — specific stop\n"
+            f"  `{p}stopall` — sab band\n"
+            f"  `{p}list` — available + running\n\n"
+            "📸 **PHOTOS & ALERTS**\n"
+            "  Dashboard se upload\n"
+            f"  `{p}testalert` — test bhejo\n"
+            "  → Har alert par rotate photo\n\n"
+            "📊 **OTHER**\n"
+            f"  `{p}status` — bot status\n"
+            f"  `{p}help` — ye guide\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🔐 **Sirf Admin UID hi commands chala sakta hai**\n"
+            "📱 Messenger me group name change: Group Info → Edit\n"
+            "👤 Nickname change: member profile → Set nickname\n"
+            "🤖 Bot **auto-detect** karke revert karega\n\n"
+            "🔥 **RK RAJA XWD — FULL CONTROL** 🔥"
+        )
 
     async def _reply(self, thread_id, text):
         if not thread_id:
             self.log(f"→ {text}")
             return
         try:
-            await self.client.sendMessage(text, thread_id, ThreadType.GROUP)
+            res = self.client.sendMessage(text, thread_id, ThreadType.GROUP)
+            if asyncio.iscoroutine(res):
+                await res
         except Exception as e:
             self.log(f"reply fail: {e}")
-
-    async def _run_module(self, name, thread_id):
-        path = os.path.join(MODULES_DIR, f"{name}.py")
-        if not os.path.exists(path):
-            await self._reply(thread_id, f"❌ {name} not found")
-            return
-        if self.running_modules.get(name):
-            await self._reply(thread_id, f"⚠️ {name} already running")
-            return
-        try:
-            spec = importlib.util.spec_from_file_location(f"mod_{name}_{self.sid}", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            if not hasattr(mod, "start"):
-                await self._reply(thread_id, f"❌ {name} no start()")
-                return
-            task = asyncio.create_task(mod.start(self.client, thread_id, self.log))
-            self.running_modules[name] = task
-            await self._reply(thread_id, f"▶️ {name} started")
-        except Exception as e:
-            await self._reply(thread_id, f"❌ {e}")
 
     async def _stop_module(self, name, thread_id=None, quiet=False):
         task = self.running_modules.get(name)
         if task:
             task.cancel()
             self.running_modules[name] = None
+            self.log(f"⏹️ {name} stopped")
             if not quiet:
-                await self._reply(thread_id, f"⏹️ {name} stopped")
+                await self._reply(thread_id, f"⏹️ `{name}` stopped")
+        else:
+            if not quiet:
+                await self._reply(thread_id, f"⚠️ `{name}` chal nahi raha")
 
+    # ---------- External API ----------
     def enqueue(self, cmd, thread_id=None):
         self._cmd_queue.append({"cmd": cmd, "thread_id": thread_id})
 
@@ -394,6 +602,7 @@ class BotInstance:
             if t:
                 t.cancel()
         self.running_modules.clear()
+        self._flows.clear()
         self.status = "stopped"
 
     def status_dict(self):
@@ -403,6 +612,7 @@ class BotInstance:
                 "locks": len(self.locked_titles),
                 "nickname_locks": sum(len(v) for v in self.locked_nicknames.values()),
                 "modules_running": [k for k, v in self.running_modules.items() if v],
+                "active_flows": len(self._flows),
                 "logs": self.logs[-60:], "uptime": int(time.time() - self.started_at),
                 "last_error": self._last_error, "photos_count": len(photos),
                 "photos": [os.path.basename(p) for p in photos],
