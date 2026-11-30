@@ -28,8 +28,8 @@ class BotInstance:
         self.client = None
         self.thread = None
         self.running_modules = {}
-        self.locked_titles = {}          # {thread_id: title}
-        self.locked_nicknames = {}       # {thread_id: {user_id: nickname}}
+        self.locked_titles = {}            # {thread_id: title}
+        self.locked_nicknames = {}         # {thread_id: {user_id: nickname}}
         self._cmd_queue = []
         self._stop_flag = False
         self.started_at = time.time()
@@ -82,7 +82,6 @@ class BotInstance:
             if path in cur:
                 cur.remove(path)
                 self.s["photos"] = cur
-                self.log(f"📸 removed: {os.path.basename(path)}")
                 return True
             return False
 
@@ -122,33 +121,45 @@ class BotInstance:
             self.status = "error"
             return
 
-        # Write cookies file (fbchat-muqit needs file path)
+        # Write cookie file (fbchat-muqit format)
         try:
             c3c_list = cookies_to_c3c_list(cookies)
             cookie_file = os.path.join(SESSIONS_DIR, f"{self.sid}_cookies.json")
             with open(cookie_file, "w") as f:
                 json.dump(c3c_list, f)
-            self.log(f"🔑 Cookie file written ({len(c3c_list)} entries)")
+            self.log(f"🔑 Cookie file ready ({len(c3c_list)} entries)")
         except Exception as e:
             self.log(f"❌ Cookie file write fail: {e}")
             self.status = "error"
             return
 
-        # Login
+        # Login attempt 1: startSession
+        login_ok = False
         try:
-            self.log("🔑 Login attempt...")
+            self.log("🔑 Login attempt (startSession)...")
             self.client = await Client.startSession(cookie_file)
-            logged = await self.client.isLoggedIn()
-            if not logged:
-                self.log("❌ isLoggedIn returned False")
-                self.status = "error"
-                return
-            self.status = "running"
-            self.log(f"✅ Logged in as UID {self.client.uid}")
+            if await self.client.isLoggedIn():
+                login_ok = True
+                self.status = "running"
+                self.log(f"✅ Logged in as UID {self.client.uid}")
         except Exception as e:
-            self._last_error = str(e)
-            self.log(f"❌ Login fail: {e}")
-            self.log(traceback.format_exc())
+            self.log(f"startSession fail: {e}")
+
+        # Login attempt 2: Client(cookies_file_path=...)
+        if not login_ok:
+            try:
+                self.log("🔑 Fallback login (cookies_file_path)...")
+                self.client = Client(cookies_file_path=cookie_file)
+                if hasattr(self.client, "isLoggedIn"):
+                    if await self.client.isLoggedIn():
+                        login_ok = True
+                        self.status = "running"
+                        self.log(f"✅ Logged in (fallback) UID {self.client.uid}")
+            except Exception as e:
+                self.log(f"fallback fail: {e}")
+
+        if not login_ok:
+            self.log("❌ Login fail — cookies fresh export karo (xs jaldi expire hota hai)")
             self.status = "error"
             return
 
@@ -167,7 +178,7 @@ class BotInstance:
         try:
             client = self.client
 
-            # ---- Group Title Change ----
+            # ---- Title Change ----
             async def _on_title_change(mid=None, author_id=None, new_title=None,
                                        thread_id=None, **kw):
                 if thread_id in self.locked_titles:
@@ -187,7 +198,7 @@ class BotInstance:
                 try: client.event(_on_title_change)
                 except Exception: pass
 
-            # ---- Nickname Change Monitor ----
+            # ---- Nickname Change ----
             async def _on_nickname_change(mid=None, author_id=None, changed_for=None,
                                           new_nickname=None, thread_id=None, **kw):
                 if not thread_id or not changed_for:
@@ -214,7 +225,7 @@ class BotInstance:
                 try: client.event(_on_nickname_change)
                 except Exception: pass
 
-            # ---- Bot group me add hone par ----
+            # ---- Bot group me add hua ----
             async def _on_people_added(added_ids=None, author_id=None,
                                        thread_id=None, **kw):
                 if not added_ids or not thread_id:
@@ -321,16 +332,12 @@ class BotInstance:
         parts = raw.split(" ", 1)
         cmd = parts[0].lower()
         arg = parts[1].strip() if len(parts) > 1 else ""
-
         self.log(f"→ cmd: {cmd} {arg}")
-
         prefix = self.s.get("prefix") or DEFAULT_PREFIX
 
-        # ---- HELP ----
         if cmd in ("help", "h"):
             await self._reply(thread_id, self._help_text(prefix))
 
-        # ---- STATUS ----
         elif cmd in ("start", "status"):
             active = len([v for v in self.running_modules.values() if v])
             msg = (
@@ -346,7 +353,6 @@ class BotInstance:
             )
             await self._reply(thread_id, msg)
 
-        # ---- LOCK GROUP TITLE ----
         elif cmd == "locktitle":
             if not arg or not thread_id:
                 await self._reply(thread_id, f"Usage: {prefix}locktitle <new name>")
@@ -354,44 +360,39 @@ class BotInstance:
             self.locked_titles[thread_id] = arg
             try:
                 await self.client.changeThreadTitle(arg, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Group name lock ho gaya: {arg}")
+                await self._reply(thread_id, f"✅ Group name lock: {arg}")
             except Exception as e:
                 await self._reply(thread_id, f"❌ {e}")
 
         elif cmd == "unlocktitle":
             if thread_id:
                 self.locked_titles.pop(thread_id, None)
-                await self._reply(thread_id, "🔓 Group name unlock ho gaya")
+                await self._reply(thread_id, "🔓 Group name unlocked")
 
-        # ---- NICKNAME LOCK (reply-based) ----
         elif cmd == "nicklock":
             if not arg or not thread_id or not reply_to_id:
                 await self._reply(thread_id,
-                    f"Usage: kisi member ke message par **reply** karo, phir likho\n"
-                    f"`{prefix}nicklock <nickname>`")
+                    f"Usage: kisi member ke msg par **reply** karo + `{prefix}nicklock <nickname>`")
                 return
-            # Get target user id from replied message
             try:
                 target_msg = await self.client.fetchMessageInfo(reply_to_id)
                 target_user = target_msg.author_id
             except Exception as e:
                 await self._reply(thread_id, f"❌ Reply user detect fail: {e}")
                 return
-
             if thread_id not in self.locked_nicknames:
                 self.locked_nicknames[thread_id] = {}
             self.locked_nicknames[thread_id][str(target_user)] = arg
-
             try:
                 await self.client.changeNickname(arg, target_user, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Nickname lock: **{arg}** (user {target_user})")
+                await self._reply(thread_id, f"✅ Nickname lock: {arg} (user {target_user})")
             except Exception as e:
                 await self._reply(thread_id, f"❌ {e}")
 
         elif cmd == "nickunlock":
             if not thread_id or not reply_to_id:
                 await self._reply(thread_id,
-                    f"Usage: kisi member ke message par reply karo, phir `{prefix}nickunlock`")
+                    f"Usage: kisi member ke msg par reply karo + `{prefix}nickunlock`")
                 return
             try:
                 target_msg = await self.client.fetchMessageInfo(reply_to_id)
@@ -404,9 +405,8 @@ class BotInstance:
                 del locks[target_user]
                 await self._reply(thread_id, f"🔓 Nickname unlock: user {target_user}")
             else:
-                await self._reply(thread_id, "⚠️ Is user ka koi lock nahi hai")
+                await self._reply(thread_id, "⚠️ Is user ka koi lock nahi")
 
-        # ---- MODULES ----
         elif cmd == "run":
             if not arg:
                 await self._reply(thread_id, f"Usage: {prefix}run np1")
@@ -429,12 +429,8 @@ class BotInstance:
             if os.path.isdir(MODULES_DIR):
                 files = [f[:-3] for f in os.listdir(MODULES_DIR) if f.endswith(".py")]
             running = [k for k, v in self.running_modules.items() if v]
-            msg = (
-                "📦 AVAILABLE MODULES\n"
-                f"{', '.join(files) or 'none'}\n\n"
-                "▶️ RUNNING\n"
-                f"{', '.join(running) or 'none'}"
-            )
+            msg = (f"📦 AVAILABLE\n{', '.join(files) or 'none'}\n\n"
+                   f"▶️ RUNNING\n{', '.join(running) or 'none'}")
             await self._reply(thread_id, msg)
 
         elif cmd == "testalert":
@@ -442,50 +438,40 @@ class BotInstance:
 
         else:
             await self._reply(thread_id,
-                f"❓ Unknown command: `{cmd}`\n"
-                f"Type `{prefix}help` for list")
+                f"❓ Unknown: `{cmd}`\nType `{prefix}help`")
 
-    # ---------------- Help Text ----------------
     def _help_text(self, prefix):
         return (
             "👑 **RK RAJA XWD — FULL GUIDE** 👑\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
-
             "🔒 **GROUP NAME LOCK**\n"
             f"  `{prefix}locktitle <naam>`\n"
             f"  `{prefix}unlocktitle`\n"
-            "  → Group ka naam lock hoga\n"
-            "  → Koi change karega to bot revert karega + photo alert bhejega\n\n"
-
+            "  → Group name lock + auto revert + photo alert\n\n"
             "👤 **NICKNAME LOCK**\n"
-            f"  `{prefix}nicklock <naam>` (kisi ke msg par reply karke)\n"
+            f"  `{prefix}nicklock <naam>` (reply karke)\n"
             f"  `{prefix}nickunlock` (reply karke)\n"
-            "  → Member ka nickname lock\n"
-            "  → Change hone par bot wapas set karega\n\n"
-
+            "  → Member nickname lock + auto revert\n\n"
             "⚙️ **NP MODULES (Spam)**\n"
             f"  `{prefix}run np1` — start\n"
             f"  `{prefix}stop np1` — stop\n"
             f"  `{prefix}stopall` — sab stop\n"
             f"  `{prefix}list` — available + running\n\n"
-
             "📸 **PHOTOS & ALERTS**\n"
             "  Photos dashboard se upload hoti hain\n"
             f"  `{prefix}testalert` — test alert bhejo\n"
             "  → Har alert par ek photo rotate hogi\n"
             "  → Random ya Sequential mode dashboard se\n\n"
-
             "📊 **STATUS**\n"
             f"  `{prefix}status` — bot ka full status\n"
             f"  `{prefix}help` — ye guide\n\n"
-
             "━━━━━━━━━━━━━━━━━━\n"
             "💡 **Messenger Tips:**\n"
             "• Group name change = Group info → Edit → Name\n"
             "• Nickname change = member profile → Set nickname\n"
             "• Bot **auto detect** karega aur revert karega\n"
             "• Commands sirf **Admin** use kar sakta hai\n\n"
-            "🔥 **Bot Live Hai — Full Control Ready** 🔥"
+            "🔥 **Bot Live — Full Control Ready** 🔥"
         )
 
     async def _reply(self, thread_id, text):
@@ -513,7 +499,7 @@ class BotInstance:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             if not hasattr(mod, "start"):
-                await self._reply(thread_id, f"❌ `{name}` me `start()` function nahi")
+                await self._reply(thread_id, f"❌ `{name}` me `start()` nahi")
                 return
             task = asyncio.create_task(mod.start(self.client, thread_id, self.log))
             self.running_modules[name] = task
@@ -546,10 +532,8 @@ class BotInstance:
         self._stop_flag = True
         for t in list(self.running_modules.values()):
             if t:
-                try:
-                    t.cancel()
-                except Exception:
-                    pass
+                try: t.cancel()
+                except Exception: pass
         self.running_modules.clear()
         self.status = "stopped"
 
