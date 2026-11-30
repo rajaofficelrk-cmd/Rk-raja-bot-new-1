@@ -1,29 +1,34 @@
-# modules/np2.py
-import asyncio
+import asyncio, os
 
-async def start(client, thread_id, log):
-    log("np2: starting")
-    messages = [
-        "⚡ RK RAJA XWD ⚡",
-        "👑 BOT ONLINE 👑",
-        "🔥 GROUP SECURED 🔥",
-    ]
+_HERE = os.path.dirname(os.path.abspath(__file__))
+TXT_FILE = os.path.join(_HERE, "np2.txt")
+
+def _load():
+    if os.path.exists(TXT_FILE):
+        try:
+            with open(TXT_FILE, "r", encoding="utf-8") as f:
+                lines = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+            if lines:
+                return lines
+        except Exception:
+            pass
+    return ["⚡ NP2 ACTIVE ⚡"]
+
+async def start(client, thread_id, log, time_sec=5, name="session"):
+    msgs = _load()
+    log(f"np2 started · name={name} · time={time_sec}s · msgs={len(msgs)}")
     i = 0
     try:
         while True:
-            try:
-                if thread_id:
-                    res = client.send_message(thread_id, messages[i % len(messages)])
+            if thread_id:
+                try:
+                    res = client.sendMessage(msgs[i % len(msgs)], thread_id)
                     if asyncio.iscoroutine(res):
                         await res
                     i += 1
-                    log(f"np2: sent #{i}")
-                await asyncio.sleep(5)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                log(f"np2 send err: {e}")
-                await asyncio.sleep(6)
+                except Exception as e:
+                    log(f"np2 err: {e}")
+            await asyncio.sleep(max(1, time_sec))
     except asyncio.CancelledError:
-        log("np2: stopped")
+        log(f"np2 stopped ({name})")
         raise
