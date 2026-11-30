@@ -24,21 +24,25 @@ def _parse_header(s):
     out = {}
     for chunk in s.split(";"):
         chunk = chunk.strip()
-        if chunk and "=" in chunk:
-            k, v = chunk.split("=", 1)
-            out[k.strip()] = v.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        out[k.strip()] = v.strip()
     return out
 
 def _has_required(d):
     return isinstance(d, dict) and "c_user" in d and "xs" in d
 
 def normalize_cookies(raw):
+    """C3C / Appstate / MonokaiToolkit / header-string / dict — sab support."""
     if raw is None:
         return None
+
     if isinstance(raw, str):
         raw = raw.strip()
         if not raw:
             return None
+        # Try JSON first
         if raw.startswith("{") or raw.startswith("["):
             try:
                 raw = json.loads(raw)
@@ -46,11 +50,13 @@ def normalize_cookies(raw):
                 d = _parse_header(raw)
                 return d if _has_required(d) else None
         else:
+            # Header string (e.g. c_user=...; xs=...;)
             d = _parse_header(raw)
             return d if _has_required(d) else None
+
     if isinstance(raw, dict):
         for w in ("appstate", "cookies", "data"):
-            if w in raw and isinstance(raw[w], list):
+            if w in raw and isinstance(raw[w], (list, dict)):
                 return normalize_cookies(raw[w])
         out = {}
         for k, v in raw.items():
@@ -64,6 +70,7 @@ def normalize_cookies(raw):
             d = {out["name"]: out["value"]}
             return d if _has_required(d) else None
         return out if _has_required(out) else None
+
     if isinstance(raw, list):
         out = {}
         for item in raw:
@@ -71,6 +78,7 @@ def normalize_cookies(raw):
             if name:
                 out[name] = value
         return out if _has_required(out) else None
+
     return None
 
 def cookies_to_c3c_list(cookies_dict):
