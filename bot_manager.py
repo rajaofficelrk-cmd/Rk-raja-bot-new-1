@@ -107,54 +107,122 @@ class BotInstance:
             self.log(traceback.format_exc())
             self.status = "error"
 
+    # ================================================================
+    # MAIN LOGIN — 4 METHODS + WRAPPED COOKIE JSON
+    # ================================================================
     async def _main(self):
         if not FBCHAT_AVAILABLE:
             self.log("❌ fbchat-muqit install nahi hai")
             self.status = "error"
             return
+
+        # ---- 1. Normalize cookies (any format) ----
         cookies = normalize_cookies(self.s.get("cookies"))
         if not cookies:
-            self.log("❌ Cookies invalid (c_user + xs chahiye)")
+            self.log("❌ Cookies invalid (c_user + xs zaroori)")
             self.status = "error"
             return
+
+        self.log(f"🔑 Cookies parsed: {len(cookies)} entries · c_user={cookies.get('c_user')}")
+
+        # ---- 2. Write MULTIPLE cookie file formats ----
+        cookie_file_wrapped = os.path.join(SESSIONS_DIR, f"{self.sid}_wrapped.json")
+        cookie_file_list = os.path.join(SESSIONS_DIR, f"{self.sid}_list.json")
+        cookie_file_flat = os.path.join(SESSIONS_DIR, f"{self.sid}_flat.json")
+
         try:
-            c3c_list = cookies_to_c3c_list(cookies)
-            cookie_file = os.path.join(SESSIONS_DIR, f"{self.sid}_cookies.json")
-            with open(cookie_file, "w") as f:
-                json.dump(c3c_list, f)
-            self.log(f"🔑 Cookie file ready ({len(c3c_list)} entries)")
+            c3c_list = cookies_to_c3c_list(cookies)  # list of {name, value, domain...}
+
+            # Format A: {"cookies": [...]}  ← fbchat-muqit preferred
+            with open(cookie_file_wrapped, "w", encoding="utf-8") as f:
+                json.dump({"cookies": c3c_list}, f, indent=2)
+
+            # Format B: [...]  ← raw list
+            with open(cookie_file_list, "w", encoding="utf-8") as f:
+                json.dump(c3c_list, f, indent=2)
+
+            # Format C: {"c_user": "...", "xs": "..."}  ← flat dict
+            with open(cookie_file_flat, "w", encoding="utf-8") as f:
+                json.dump(cookies, f, indent=2)
+
+            self.log(f"🔑 3 cookie files ready ({len(c3c_list)} entries)")
         except Exception as e:
             self.log(f"❌ Cookie write fail: {e}")
             self.status = "error"
             return
 
+        # ---- 3. Try 4 login methods ----
         login_ok = False
-        try:
-            self.log("🔑 Login attempt (startSession)...")
-            self.client = await Client.startSession(cookie_file)
-            if await self.client.isLoggedIn():
-                login_ok = True
-                self.status = "running"
-                self.log(f"✅ Logged in as UID {self.client.uid}")
-        except Exception as e:
-            self.log(f"startSession fail: {e}")
+        last_err = None
 
+        # --- Method 1: Client(cookies_file_path=wrapped) ---
         if not login_ok:
             try:
-                self.log("🔑 Fallback login...")
-                self.client = Client(cookies_file_path=cookie_file)
-                if hasattr(self.client, "isLoggedIn") and await self.client.isLoggedIn():
+                self.log("🔑 Method 1: Client(cookies_file_path=wrapped)...")
+                self.client = Client(cookies_file_path=cookie_file_wrapped)
+                if hasattr(self.client, "isLoggedIn"):
+                    if await self.client.isLoggedIn():
+                        login_ok = True
+                        self.status = "running"
+                        self.log(f"✅ Logged in (M1) UID {getattr(self.client, 'uid', '?')}")
+                elif getattr(self.client, "uid", None):
                     login_ok = True
                     self.status = "running"
-                    self.log(f"✅ Logged in (fallback) UID {self.client.uid}")
+                    self.log(f"✅ Logged in (M1 uid) UID {self.client.uid}")
             except Exception as e:
-                self.log(f"fallback fail: {e}")
+                last_err = e
+                self.log(f"Method 1 fail: {e}")
 
+        # --- Method 2: Client.startSession(wrapped) ---
         if not login_ok:
-            self.log("❌ Login fail — fresh cookies chahiye")
+            try:
+                self.log("🔑 Method 2: Client.startSession(wrapped)...")
+                self.client = await Client.startSession(cookie_file_wrapped)
+                if await self.client.isLoggedIn():
+                    login_ok = True
+                    self.status = "running"
+                    self.log(f"✅ Logged in (M2) UID {self.client.uid}")
+            except Exception as e:
+                last_err = e
+                self.log(f"Method 2 fail: {e}")
+
+        # --- Method 3: Client.startSession(list) ---
+        if not login_ok:
+            try:
+                self.log("🔑 Method 3: Client.startSession(list)...")
+                self.client = await Client.startSession(cookie_file_list)
+                if await self.client.isLoggedIn():
+                    login_ok = True
+                    self.status = "running"
+                    self.log(f"✅ Logged in (M3) UID {self.client.uid}")
+            except Exception as e:
+                last_err = e
+                self.log(f"Method 3 fail: {e}")
+
+        # --- Method 4: State.from_json_cookies → login ---
+        if not login_ok:
+            try:
+                self.log("🔑 Method 4: State.from_json_cookies...")
+                from fbchat_muqit import State
+                state = State.from_json_cookies(cookie_file_wrapped)
+                await state.login()
+                self.client = Client(state=state)
+                if await self.client.isLoggedIn():
+                    login_ok = True
+                    self.status = "running"
+                    self.log(f"✅ Logged in (M4) UID {self.client.uid}")
+            except Exception as e:
+                last_err = e
+                self.log(f"Method 4 fail: {e}")
+
+        # ---- 4. Final check ----
+        if not login_ok:
+            self.log(f"❌ Sab login methods fail. Last: {last_err}")
+            self.log("❌ COOKIES EXPIRE HO GAYI — fresh cookies export karo (naya xs chahiye)")
             self.status = "error"
             return
 
+        # ---- 5. Register handlers + start loops ----
         self._register_handlers()
         asyncio.create_task(self._broadcast_live())
 
@@ -166,6 +234,7 @@ class BotInstance:
             self.log(f"❌ Loop crash: {e}")
             self.status = "error"
 
+    # ---------------- Broadcast Live ----------------
     async def _broadcast_live(self):
         await asyncio.sleep(3)
         try:
@@ -605,10 +674,7 @@ class BotInstance:
             f"  `{p}help` — ye guide\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             "🔐 **Only Admin UID can run commands**\n"
-            "📄 **TXT Files:** Dashboard → TXT Modules → Upload\n"
-            "   Name: np1, np2, np3 (jo bhi)\n"
-            "   Ek line = ek message\n"
-            "   `#` = comment (skip)\n\n"
+            "📄 **TXT Files:** Dashboard → TXT Modules → Upload\n\n"
             "🔥 **RK RAJA XWD — FULL CONTROL** 🔥"
         )
 
@@ -649,7 +715,6 @@ class BotInstance:
 
     def status_dict(self):
         photos = self._photos()
-        # List available modules
         mods = []
         if os.path.isdir(MODULES_DIR):
             for f in sorted(os.listdir(MODULES_DIR)):
