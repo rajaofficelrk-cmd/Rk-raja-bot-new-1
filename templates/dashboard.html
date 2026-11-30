@@ -1,354 +1,64 @@
 <!DOCTYPE html>
-<html>
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dashboard — RK RAJA XWD</title>
-<link rel="stylesheet" href="/static/style.css">
-<style>
-  .dash-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 10px;
-    margin: 14px 0;
-  }
-  .stat-card {
-    background: rgba(255,255,255,0.04);
-    border: 1px solid #232342;
-    border-radius: 14px;
-    padding: 14px;
-    text-align: center;
-    transition: 0.2s;
-  }
-  .stat-card:hover { border-color: #00d4ff; transform: translateY(-2px); }
-  .stat-label {
-    font-size: 10px;
-    color: #667;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    font-weight: 700;
-    margin-bottom: 6px;
-  }
-  .stat-value {
-    font-size: 22px;
-    font-weight: 800;
-    background: linear-gradient(90deg, #00d4ff, #ff00cc);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-  .stat-value.ok { color: #00ff9d; -webkit-text-fill-color: #00ff9d; }
-  .stat-value.err { color: #ff5c8a; -webkit-text-fill-color: #ff5c8a; }
-  .stat-value.warn { color: #ffd700; -webkit-text-fill-color: #ffd700; }
-
-  .module-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    margin: 4px 4px 0 0;
-    border-radius: 999px;
-    background: linear-gradient(90deg, #00d4ff33, #ff00cc33);
-    border: 1px solid #00d4ff55;
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .module-chip .dot {
-    width: 8px; height: 8px;
-    border-radius: 50%;
-    background: #00ff9d;
-    animation: pulse 1.5s infinite;
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.3; }
-  }
-
-  .log-line { display: flex; gap: 6px; padding: 3px 0; }
-  .log-line.info { color: #a8ffcf; }
-  .log-line.success { color: #00ff9d; }
-  .log-line.error { color: #ff5c8a; }
-  .log-line.warn { color: #ffd700; }
-  .log-line.cmd { color: #00d4ff; }
-  .log-time { color: #445; flex-shrink: 0; }
-
-  .cmd-bar {
-    display: flex; gap: 6px;
-    background: #0a0a14;
-    border: 1px solid #2b3a5c;
-    border-radius: 12px;
-    padding: 6px;
-  }
-  .cmd-bar input {
-    border: none; background: transparent;
-    margin: 0; flex: 1;
-  }
-  .cmd-bar input:focus { box-shadow: none; }
-  .quick-cmds {
-    display: flex; flex-wrap: wrap; gap: 6px;
-    margin-top: 8px;
-  }
-  .quick-cmds button {
-    padding: 6px 10px;
-    font-size: 11px;
-    font-weight: 700;
-    border-radius: 8px;
-    border: 1px solid #2b3a5c;
-    background: #0d0d1a;
-    color: #88e0ff;
-    cursor: pointer;
-    transition: 0.15s;
-  }
-  .quick-cmds button:hover {
-    background: #00d4ff22;
-    border-color: #00d4ff;
-  }
-</style>
-</head>
+<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard</title><link rel="stylesheet" href="/static/style.css"></head>
 <body>
-<div style="max-width:760px;margin:0 auto;">
-  <div class="glass">
-    <h1 class="gradient-title">👑 LIVE DASHBOARD 👑</h1>
-    <p class="sub">Session: <span class="v" id="sid">{{ session_id }}</span></p>
-
-    <!-- STATS GRID -->
-    <div class="dash-grid">
-      <div class="stat-card">
-        <div class="stat-label">Status</div>
-        <div class="stat-value warn" id="statStatus">…</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Uptime</div>
-        <div class="stat-value" id="statUptime">0s</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">🔒 Locks</div>
-        <div class="stat-value" id="statLocks">0</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">⚙️ Modules</div>
-        <div class="stat-value" id="statModules">0</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">📸 Photos</div>
-        <div class="stat-value" id="statPhotos">0</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Admin UID</div>
-        <div class="stat-value" style="font-size:11px;word-break:break-all;" id="statUid">-</div>
-      </div>
-    </div>
-
-    <!-- RUNNING MODULES -->
-    <label>⚙️ Running Modules</label>
-    <div id="moduleChips" style="min-height:28px;font-size:12px;">
-      <i style="color:#445;">No modules running</i>
-    </div>
-
-    <!-- COMMAND BAR -->
-    <label style="margin-top:18px;">📟 Command</label>
-    <div class="cmd-bar">
-      <input id="cmdInput" placeholder="locktitle My Group / run np1 / testalert">
-      <button class="btn small" onclick="sendCmd()" style="margin:0;">Send</button>
-    </div>
-    <div class="quick-cmds">
-      <button onclick="quickCmd('locktitle RK RAJA XWD')">🔒 Lock Name</button>
-      <button onclick="quickCmd('unlocktitle')">🔓 Unlock</button>
-      <button onclick="quickCmd('run np1')">▶️ Run np1</button>
-      <button onclick="quickCmd('stop np1')">⏹ Stop np1</button>
-      <button onclick="quickCmd('testalert')">🧪 Test Alert</button>
-      <button onclick="quickCmd('list')">📋 List</button>
-      <button onclick="quickCmd('stopall')">⏹ Stop All</button>
-    </div>
-
-    <!-- PHOTO MANAGER -->
-    <label style="margin-top:20px;">📸 Photos (<span id="photoCount">0</span>)</label>
-    <div class="photo-grid" id="photoGrid"></div>
-    <div class="flex" style="margin-top:10px;">
-      <input type="file" accept="image/*" multiple id="addPhotos">
-      <button class="btn small" onclick="uploadPhotos()">➕ Add Photos</button>
-    </div>
-
-    <!-- ROTATION MODE -->
-    <label style="margin-top:16px;">🔄 Rotation Mode</label>
-    <div class="mode-row">
-      <button id="modeRandom" onclick="setMode('random')">🎲 Random</button>
-      <button id="modeSeq" onclick="setMode('sequential')">➡️ Sequential</button>
-    </div>
-
-    <!-- ACTIONS -->
-    <div class="flex" style="margin-top:18px;">
-      <button class="btn danger" onclick="stopBot()" style="flex:1;">⏹ Stop Bot</button>
-      <a href="/" class="btn" style="flex:1;text-align:center;text-decoration:none;line-height:1.4;">🏠 Home</a>
-    </div>
-
-    <!-- LIVE LOGS -->
-    <label style="margin-top:18px;">📜 Live Logs</label>
-    <div id="logs">
-      <div style="color:#445;">Waiting for logs...</div>
-    </div>
-  </div>
+<div style="max-width:720px;margin:0 auto;">
+<div class="glass">
+<h1 class="gradient-title">👑 LIVE DASHBOARD 👑</h1>
+<p class="sub">Session: <span class="v">{{ session_id }}</span></p>
+<div class="row"><span class="k">Status</span><span id="st" class="status-run">…</span></div>
+<div class="row"><span class="k">UID</span><span class="v" id="uid">-</span></div>
+<div class="row"><span class="k">Uptime</span><span class="v" id="up">0s</span></div>
+<div class="row"><span class="k">Title Locks</span><span class="v" id="locks">0</span></div>
+<div class="row"><span class="k">Nick Locks</span><span class="v" id="nicklocks">0</span></div>
+<div class="row"><span class="k">Modules</span><span class="v" id="mods">none</span></div>
+<label style="margin-top:16px;">📟 Command</label>
+<div class="flex"><input id="cmdInput" placeholder="help / locktitle My Group / run np1"><button class="btn small" onclick="sendCmd()">Send</button></div>
+<label style="margin-top:16px;">📸 Photos (<span id="pc">0</span>)</label>
+<div class="photo-grid" id="photos"></div>
+<div class="flex" style="margin-top:8px;"><input type="file" accept="image/*" multiple id="addPh"><button class="btn small" onclick="uploadPh()">➕ Add</button></div>
+<div class="mode-row" style="margin-top:12px;">
+<button id="mR" onclick="setMode('random')">🎲 Random</button>
+<button id="mS" onclick="setMode('sequential')">➡️ Sequential</button>
 </div>
-
+<div class="flex" style="margin-top:16px;">
+<button class="btn danger" onclick="stopBot()" style="flex:1;">⏹ Stop</button>
+<a href="/" class="btn" style="flex:1;text-align:center;text-decoration:none;">🏠 Home</a>
+</div>
+<label style="margin-top:16px;">📜 Logs</label><div id="logs"></div>
+</div></div>
 <script>
-const SID = "{{ session_id }}";
-
-function fmtUp(s) {
-  s = s || 0;
-  const d = Math.floor(s/86400), h = Math.floor((s%86400)/3600),
-        m = Math.floor((s%3600)/60), r = s%60;
-  if (d) return `${d}d ${h}h`;
-  if (h) return `${h}h ${m}m`;
-  if (m) return `${m}m ${r}s`;
-  return `${r}s`;
+const SID="{{ session_id }}";
+function fmt(s){s=s||0;const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;return h?`${h}h ${m}m`:m?`${m}m ${r}s`:`${r}s`;}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function refresh(){
+  try{
+    const d=await (await fetch("/api/status/"+SID)).json();
+    if(d.error)return;
+    document.getElementById("uid").innerText=d.uid||"-";
+    document.getElementById("up").innerText=fmt(d.uptime);
+    document.getElementById("locks").innerText=d.locks||0;
+    document.getElementById("nicklocks").innerText=d.nickname_locks||0;
+    document.getElementById("mods").innerText=(d.modules_running||[]).join(", ")||"none";
+    const st=document.getElementById("st");
+    st.innerText=(d.status||"").toUpperCase();
+    st.className="status-"+(d.status==="running"?"ok":d.status==="error"?"err":"run");
+    document.getElementById("pc").innerText=d.photos_count||0;
+    const g=document.getElementById("photos"); g.innerHTML="";
+    (d.photos||[]).forEach(n=>{const w=document.createElement("div");w.className="thumb";w.innerHTML=`<img src="/uploads/${SID}/${n}"><button class="del" onclick="delPh('${n}')">×</button>`;g.appendChild(w);});
+    document.getElementById("mR").classList.toggle("active",d.rotation_mode==="random");
+    document.getElementById("mS").classList.toggle("active",d.rotation_mode==="sequential");
+    const box=document.getElementById("logs");
+    box.innerHTML=(d.logs||[]).slice(-60).map(l=>{const m=l.msg.toLowerCase();const c=m.includes("error")||m.includes("fail")?"err":m.includes("✅")?"ok":m.includes("⚠️")?"warn":"";return `<div class="${c}"><span class="t">[${l.t}]</span>${esc(l.msg)}</div>`;}).join("");
+    box.scrollTop=box.scrollHeight;
+  }catch(e){}
 }
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-}
-
-function classifyLog(msg) {
-  const m = msg.toLowerCase();
-  if (m.includes("error") || m.includes("fail") || m.includes("❌") || m.includes("fatal")) return "error";
-  if (m.includes("✅") || m.includes("success") || m.includes("logged in")) return "success";
-  if (m.includes("⚠️") || m.includes("warn")) return "warn";
-  if (m.includes("→ cmd") || m.includes("📤") || m.includes("▶️") || m.includes("⏹️")) return "cmd";
-  return "info";
-}
-
-function renderModules(running) {
-  const box = document.getElementById("moduleChips");
-  if (!running || !running.length) {
-    box.innerHTML = "<i style='color:#445;'>No modules running</i>";
-    return;
-  }
-  box.innerHTML = running.map(m =>
-    `<span class="module-chip"><span class="dot"></span>${escapeHtml(m)}</span>`
-  ).join("");
-}
-
-function renderPhotos(list) {
-  const grid = document.getElementById("photoGrid");
-  grid.innerHTML = "";
-  if (!list || !list.length) {
-    grid.innerHTML = "<i style='color:#445;font-size:12px;'>No photos — text-only alert</i>";
-    return;
-  }
-  list.forEach(name => {
-    const wrap = document.createElement("div");
-    wrap.className = "thumb";
-    const img = document.createElement("img");
-    img.src = `/uploads/${SID}/${name}`;
-    const btn = document.createElement("button");
-    btn.className = "del";
-    btn.textContent = "×";
-    btn.onclick = () => deletePhoto(name);
-    wrap.appendChild(img); wrap.appendChild(btn);
-    grid.appendChild(wrap);
-  });
-}
-
-function updateMode(mode) {
-  document.getElementById("modeRandom").classList.toggle("active", mode === "random");
-  document.getElementById("modeSeq").classList.toggle("active", mode === "sequential");
-}
-
-async function refresh() {
-  try {
-    const r = await fetch("/api/status/" + SID);
-    const d = await r.json();
-    if (d.error) {
-      document.getElementById("statStatus").innerText = "DEAD";
-      document.getElementById("statStatus").className = "stat-value err";
-      return;
-    }
-    document.getElementById("statUid").innerText = d.uid || "-";
-    document.getElementById("statLocks").innerText = d.locks || 0;
-    document.getElementById("statUptime").innerText = fmtUp(d.uptime);
-    document.getElementById("statModules").innerText = (d.modules_running || []).length;
-    document.getElementById("statPhotos").innerText = d.photos_count || 0;
-
-    const stEl = document.getElementById("statStatus");
-    stEl.innerText = (d.status || "").toUpperCase();
-    stEl.className = "stat-value " + (
-      d.status === "running" ? "ok" :
-      d.status === "error" ? "err" : "warn"
-    );
-
-    renderModules(d.modules_running || []);
-    renderPhotos(d.photos || []);
-    updateMode(d.rotation_mode || "random");
-    document.getElementById("photoCount").innerText = d.photos_count || 0;
-
-    const box = document.getElementById("logs");
-    const logs = (d.logs || []).slice(-80);
-    if (logs.length) {
-      box.innerHTML = logs.map(l => {
-        const cls = classifyLog(l.msg);
-        return `<div class="log-line ${cls}"><span class="log-time">[${l.t}]</span><span>${escapeHtml(l.msg)}</span></div>`;
-      }).join("");
-      box.scrollTop = box.scrollHeight;
-    }
-  } catch (e) {}
-}
-
-async function sendCmd() {
-  const inp = document.getElementById("cmdInput");
-  const cmd = inp.value.trim();
-  if (!cmd) return;
-  inp.value = "";
-  await fetch("/api/command/" + SID, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ cmd })
-  });
-  setTimeout(refresh, 400);
-}
-
-function quickCmd(cmd) {
-  document.getElementById("cmdInput").value = cmd;
-  sendCmd();
-}
-
-async function setMode(mode) {
-  await fetch("/api/rotation/" + SID, {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ mode })
-  });
-  updateMode(mode);
-}
-
-async function uploadPhotos() {
-  const inp = document.getElementById("addPhotos");
-  if (!inp.files.length) return;
-  const fd = new FormData();
-  Array.from(inp.files).forEach(f => fd.append("photos", f));
-  const r = await fetch("/api/photos/" + SID, { method: "POST", body: fd });
-  const d = await r.json();
-  if (!d.ok) alert("❌ " + (d.error || "fail"));
-  inp.value = "";
-  setTimeout(refresh, 500);
-}
-
-async function deletePhoto(name) {
-  if (!confirm("Delete " + name + "?")) return;
-  await fetch(`/api/photos/${SID}/${encodeURIComponent(name)}`, { method: "DELETE" });
-  setTimeout(refresh, 400);
-}
-
-async function stopBot() {
-  if (!confirm("Bot band karna hai?")) return;
-  await fetch("/api/stop/" + SID, { method: "POST" });
-  setTimeout(() => window.location.href = "/", 800);
-}
-
-document.getElementById("cmdInput").addEventListener("keydown", e => {
-  if (e.key === "Enter") sendCmd();
-});
-
-refresh();
-setInterval(refresh, 2000);
+async function sendCmd(){const i=document.getElementById("cmdInput"),c=i.value.trim();if(!c)return;i.value="";await fetch("/api/command/"+SID,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cmd:c})});setTimeout(refresh,400);}
+async function setMode(m){await fetch("/api/rotation/"+SID,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:m})});setTimeout(refresh,300);}
+async function uploadPh(){const inp=document.getElementById("addPh");if(!inp.files.length)return;const fd=new FormData();Array.from(inp.files).forEach(f=>fd.append("photos",f));await fetch("/api/photos/"+SID,{method:"POST",body:fd});inp.value="";setTimeout(refresh,500);}
+async function delPh(n){if(!confirm("Delete "+n+"?"))return;await fetch(`/api/photos/${SID}/${encodeURIComponent(n)}`,{method:"DELETE"});setTimeout(refresh,400);}
+async function stopBot(){if(!confirm("Stop bot?"))return;await fetch("/api/stop/"+SID,{method:"POST"});setTimeout(()=>location.href="/",700);}
+document.getElementById("cmdInput").addEventListener("keydown",e=>{if(e.key==="Enter")sendCmd();});
+refresh(); setInterval(refresh,2000);
 </script>
-</body>
-</html>
+</body></html>
