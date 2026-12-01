@@ -1,23 +1,156 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Login — RK RAJA XWD</title>
 <link rel="stylesheet" href="/static/style.css">
+<style>
+  :root {
+    --bg-void: #050508;
+    --bg-panel: rgba(14, 14, 22, 0.94);
+    --bg-input: #151522;
+    --neon-crimson: #ff1e42;
+    --neon-pink: #ff5c8a;
+    --text-main: #f4f5fa;
+    --text-muted: #8b90a8;
+    --border-glow: rgba(255, 30, 66, 0.38);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    background:
+      radial-gradient(circle at 50% 12%, rgba(255, 30, 66, 0.18), transparent 45%),
+      var(--bg-void);
+    color: var(--text-main);
+    margin: 0;
+    padding: 16px;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .login-wrap {
+    width: 100%;
+    max-width: 390px;
+  }
+
+  .login-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-glow);
+    border-radius: 16px;
+    padding: 24px 20px;
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.7), 0 0 24px rgba(255, 30, 66, 0.16);
+  }
+
+  .login-title {
+    margin: 0;
+    text-align: center;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    background: linear-gradient(90deg, #ff1e42, #ff6b8b);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .login-sub {
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 12px;
+    margin: 6px 0 20px 0;
+  }
+
+  .pw-group {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .pw-group input {
+    width: 100%;
+    padding-right: 44px;
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    padding: 11px 44px 11px 12px;
+    font-size: 14px;
+  }
+
+  .pw-group input:focus {
+    outline: none;
+    border-color: var(--neon-crimson);
+    box-shadow: 0 0 0 2px rgba(255, 30, 66, 0.22);
+  }
+
+  .toggle-pw {
+    position: absolute;
+    right: 10px;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 13px;
+    padding: 4px 6px;
+  }
+
+  .toggle-pw:hover {
+    color: var(--text-main);
+  }
+
+  .login-btn {
+    width: 100%;
+    margin-top: 16px;
+  }
+
+  #status.err {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 30, 66, 0.14);
+    border: 1px solid rgba(255, 30, 66, 0.45);
+    color: #ff8099;
+    font-size: 13px;
+    text-align: center;
+  }
+</style>
 </head>
 <body>
-<div style="max-width:380px;margin:8vh auto 0;">
-  <div class="glass">
-    <h1 class="gradient-title">👑 RK RAJA XWD 👑</h1>
-    <p class="sub">Secure Panel Login</p>
-    <form method="POST">
-      <label>Password</label>
-      <input type="password" name="password" required autofocus>
-      <button class="btn" type="submit">🔓 Login</button>
-      {% if error %}<div id="status" class="err">{{ error }}</div>{% endif %}
+<div class="login-wrap">
+  <div class="login-card">
+    <h1 class="login-title">👑 RK RAJA XWD 👑</h1>
+    <p class="login-sub">Secure Panel Login</p>
+
+    <form method="POST" action="{{ url_for('login') }}">
+      <label for="pwInput">Password</label>
+      <div class="pw-group">
+        <input id="pwInput" type="password" name="password" placeholder="Panel password dalo" required autofocus>
+        <button type="button" class="toggle-pw" id="togglePw" aria-label="Show or hide password">👁️</button>
+      </div>
+
+      <button class="btn login-btn" type="submit">🔓 Login</button>
+
+      {% if error %}
+        <div id="status" class="err">{{ error }}</div>
+      {% endif %}
     </form>
   </div>
 </div>
+
+<script>
+const pwInput = document.getElementById("pwInput");
+const togglePw = document.getElementById("togglePw");
+
+togglePw.addEventListener("click", () => {
+  const isHidden = pwInput.type === "password";
+  pwInput.type = isHidden ? "text" : "password";
+  togglePw.textContent = isHidden ? "🙈" : "👁️";
+});
+</script>
 </body>
 </html>
