@@ -47,10 +47,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 class SimpleThread:
-    def __init__(self, tid: str, name: str = "", is_group: bool = True):
+    def __init__(self, tid: str, name: str = "", is_group: bool = True, uid: str = ""):
         self.id = str(tid)
-        self.name = name or f"GC_{self.id}"
+        self.name = name or f"GC_{self.id[-8:]}"
         self.is_group = bool(is_group)
+        self.uid = str(uid or "")
         self.type = getattr(ThreadType, "GROUP", "GROUP") if is_group else "USER"
 
 
@@ -230,7 +231,7 @@ def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
 
 
 class CookieFallbackClient:
-    """Fallback client that fetches threads and sends messages via cookie session."""
+    """Fallback client that discovers group threads and sends messages via cookie session."""
 
     def __init__(self, uid: str, cookies: dict, session, log_fn):
         self.uid = str(uid)
@@ -286,26 +287,39 @@ class CookieFallbackClient:
             "Cookie": self._cookie_header(),
             "Referer": "https://mbasic.facebook.com/",
         }
+        patterns = [
+            r'href="[^"]*(?:tid=|/messages/(?:read|thread)/|/(?:t|messages)/)([^"&?/\\]+)',
+            r'"thread_fbid"\s*:\s*"?(\d+)"?',
+            r'"thread_id"\s*:\s*"?([^",}\s]+)"?',
+            r'"tid"\s*:\s*"?(cid\.g\.[^",}\s]+|\d+)"?',
+        ]
         for url in (
             "https://mbasic.facebook.com/messages/",
             "https://mbasic.facebook.com/messages/?folder=inbox",
             "https://m.facebook.com/messages/",
+            "https://www.facebook.com/messages/",
         ):
             try:
                 async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
                     html = await resp.text(errors="ignore")
-                    # Match thread links such as /messages/read/?tid=cid.g.123456... or /messages/thread/123456...
-                    for m in re.finditer(r'href="[^"]*(?:tid=|/messages/(?:read|thread)/)([^"&?/]+)', html):
-                        raw_id = m.group(1).strip()
-                        if not raw_id or raw_id in seen:
-                            continue
-                        if raw_id == self.uid:
-                            continue
-                        seen.add(raw_id)
-                        is_grp = ("cid.g." in raw_id) or ("group" in raw_id.lower()) or (len(raw_id) > 12)
-                        threads.append(SimpleThread(raw_id, name=f"GC_{raw_id[-8:]}", is_group=is_grp))
-                        if len(threads) >= limit:
-                            return threads
+                    for pat in patterns:
+                        for m in re.finditer(pat, html):
+                            raw_id = re.sub(r"^(?:cid\.g\.|cid\.c\.)", "", m.group(1).strip())
+                            if not raw_id or raw_id in seen or raw_id == self.uid:
+                                continue
+                            if not raw_id.isdigit() and "g." not in m.group(1):
+                                continue
+                            seen.add(raw_id)
+                            threads.append(
+                                SimpleThread(
+                                    raw_id,
+                                    name=f"GC_{raw_id[-8:]}",
+                                    is_group=True,
+                                    uid=self.uid,
+                                )
+                            )
+                            if len(threads) >= limit:
+                                return threads
             except Exception as e:
                 self.log(f"fetchThreadList err ({url}): {e}")
         return threads
@@ -751,6 +765,7 @@ class BotInstance:
         await asyncio.sleep(2)
         sent_threads = set()
         alerted_gcs = []
+        bot_uid = str(getattr(self.client, "uid", None) or self.s.get("uid") or "")
 
         target_gc = (
             self.s.get("thread_id")
@@ -761,13 +776,14 @@ class BotInstance:
             try:
                 await self._send_messenger_text(str(target_gc), LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
                 sent_threads.add(str(target_gc))
-                alerted_gcs.append({"id": str(target_gc), "name": f"GC_{str(target_gc)[-8:]}"})
-                self.log(f"📣 Live alert sent to GC: {target_gc}")
+                item = {"id": str(target_gc), "name": f"GC_{str(target_gc)[-8:]}", "uid": bot_uid}
+                alerted_gcs.append(item)
+                self.log(f"📣 Live alert sent → GC: {item['id']} | UID: {bot_uid}")
             except Exception as e:
                 self.log(f"live gc msg fail ({target_gc}): {e}")
 
         try:
-            threads = await _call_maybe_async(self.client.fetchThreadList, limit=30)
+            threads = await _call_maybe_async(self.client.fetchThreadList, limit=50)
         except Exception as e:
             self.log(f"live: fetch fail: {e}")
             threads = []
@@ -778,15 +794,18 @@ class BotInstance:
             if not t_id:
                 continue
             t_name = str(getattr(t, "name", "") or f"GC_{t_id[-8:]}")
+            t_uid = str(getattr(t, "uid", None) or bot_uid)
             is_grp = (getattr(t, "type", None) == ThreadType.GROUP) or bool(getattr(t, "is_group", False))
             if is_grp:
-                found_gcs.append({"id": t_id, "name": t_name})
+                found_gcs.append({"id": t_id, "name": t_name, "uid": t_uid})
 
         with self._lock:
             self._discovered_gcs = found_gcs
 
         if found_gcs:
-            self.log(f"📋 ID me {len(found_gcs)} GCs mile: {', '.join(g['id'] for g in found_gcs)}")
+            self.log(f"📋 ID me {len(found_gcs)} GCs mile (UID: {bot_uid}): {', '.join(g['id'] for g in found_gcs)}")
+        else:
+            self.log(f"⚠️ Koi GC list fetch nahi ho payi (UID: {bot_uid})")
 
         for g in found_gcs:
             if self._stop_flag:
@@ -798,10 +817,10 @@ class BotInstance:
                 await self._send_messenger_text(g_id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
                 sent_threads.add(g_id)
                 alerted_gcs.append(g)
-                self.log(f"📣 Live alert sent to GC: {g_id}")
-                await asyncio.sleep(1.2)
+                self.log(f"📣 Live alert sent → GC: {g_id} | UID: {g['uid']}")
+                await asyncio.sleep(1.0)
             except Exception as e:
-                self.log(f"live msg fail {g_id}: {e}")
+                self.log(f"live msg fail {g_id} (UID {g['uid']}): {e}")
 
         with self._lock:
             self._live_alert_gcs = alerted_gcs
@@ -1342,7 +1361,7 @@ class BotInstance:
         with self._lock:
             discovered = list(self._discovered_gcs)
             alerted = list(self._live_alert_gcs)
-            recent_logs = list(self.logs[-120:])
+            recent_logs = list(self.logs[-150:])
 
         return {
             "session_id": self.sid,
