@@ -1,8 +1,25 @@
 # bot_manager.py
-import os, json, random, time, asyncio, importlib.util, threading, traceback
-from config import (MODULES_DIR, SESSIONS_DIR, MAX_BOTS_PER_INSTANCE, MAX_LOGS,
-                    DEFAULT_ALERT_TEXT, DEFAULT_PREFIX, PHOTO_ROTATION_MODES,
-                    DEFAULT_ROTATION_MODE)
+import os
+import json
+import random
+import time
+import asyncio
+import inspect
+import importlib.util
+import threading
+import traceback
+from werkzeug.utils import secure_filename
+
+from config import (
+    MODULES_DIR,
+    SESSIONS_DIR,
+    MAX_BOTS_PER_INSTANCE,
+    MAX_LOGS,
+    DEFAULT_ALERT_TEXT,
+    DEFAULT_PREFIX,
+    PHOTO_ROTATION_MODES,
+    DEFAULT_ROTATION_MODE,
+)
 from utils import now_hms, normalize_cookies, cookies_to_c3c_list
 
 try:
@@ -16,13 +33,163 @@ except Exception as e:
     print(f"[bot_manager] fbchat-muqit NOT available: {e}", flush=True)
 
 
-LIVE_ALERT_TEXT = "🚀 RK RAJA XWD BOT LIVE 🚀\n✅ Bot active hai!\n📖 Guide: `/help`"
+LIVE_ALERT_TEXT = "🚀 RK RAJA XWD BOT LIVE 🚀\n✅ Bot active hai!\n📖 Guide: `help`"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+async def _call_maybe_async(func, *args, **kwargs):
+    if func is None:
+        return None
+    res = func(*args, **kwargs)
+    if inspect.isawaitable(res):
+        return await res
+    return res
+
+
+def parse_raw_cookie_string(raw_cookie: str) -> dict:
+    """
+    Parses semicolon-separated raw cookie strings like:
+    'vpd=...; xs=...; fr=...; c_user=...; datr=...; sb=...'
+    """
+    parsed = {}
+    if not raw_cookie or not isinstance(raw_cookie, str):
+        return parsed
+
+    for part in raw_cookie.strip().split(";"):
+        chunk = part.strip()
+        if not chunk or "=" not in chunk:
+            continue
+        k, v = chunk.split("=", 1)
+        key = k.strip()
+        val = v.strip()
+        if key:
+            parsed[key] = val
+    return parsed
+
+
+def _extract_dict_from_appstate_obj(obj) -> dict:
+    """
+    Extracts {name: value} cookie dict from appstate / c3c / list / dict structures.
+    """
+    out = {}
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if not stripped:
+            return out
+        try:
+            obj = json.loads(stripped)
+        except Exception:
+            return parse_raw_cookie_string(stripped)
+
+    if isinstance(obj, dict):
+        if "cookies" in obj and isinstance(obj["cookies"], (list, dict, str)):
+            out.update(_extract_dict_from_appstate_obj(obj["cookies"]))
+        if "appstate" in obj and isinstance(obj["appstate"], (list, dict, str)):
+            out.update(_extract_dict_from_appstate_obj(obj["appstate"]))
+        if "cookie_string" in obj and isinstance(obj["cookie_string"], str):
+            out.update(parse_raw_cookie_string(obj["cookie_string"]))
+        for k, v in obj.items():
+            if k in ("cookies", "appstate", "cookie_string"):
+                continue
+            if isinstance(v, (str, int, float)):
+                out[str(k)] = str(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, dict):
+                name = item.get("name") or item.get("key")
+                val = item.get("value")
+                if name and val is not None:
+                    out.setdefault(str(name), str(val))
+            elif isinstance(item, str):
+                out.update(parse_raw_cookie_string(item))
+
+    return out
+
+
+def extract_all_cookies(raw_input) -> dict:
+    """
+    Combines normalize_cookies() and appstate/raw string parsing so all cookie keys
+    (c_user, xs, fr, datr, sb, pas, vpd, wd, locale, etc.) are preserved.
+    """
+    merged = {}
+
+    try:
+        norm = normalize_cookies(raw_input)
+        if isinstance(norm, dict):
+            merged.update(norm)
+    except Exception:
+        pass
+
+    extra = _extract_dict_from_appstate_obj(raw_input)
+    for k, v in extra.items():
+        merged.setdefault(k, v)
+
+    if "c_user" not in merged or "xs" not in merged:
+        return {}
+    return merged
+
+
+def build_c3c_entries(cookies_dict: dict) -> list:
+    """
+    Converts ALL cookies in cookies_dict into c3c / fbchat-compatible list entries.
+    """
+    entries = []
+    seen_names = set()
+
+    try:
+        base_list = cookies_to_c3c_list(cookies_dict)
+        if isinstance(base_list, list):
+            for item in base_list:
+                if isinstance(item, dict) and item.get("name"):
+                    entries.append(item)
+                    seen_names.add(str(item["name"]))
+    except Exception:
+        pass
+
+    for k, v in (cookies_dict or {}).items():
+        if str(k) not in seen_names:
+            entries.append({
+                "key": str(k),
+                "name": str(k),
+                "value": str(v),
+                "domain": ".facebook.com",
+                "path": "/",
+                "hostOnly": False,
+                "httpOnly": str(k) in {"xs", "c_user", "fr", "datr", "sb"},
+                "secure": True,
+                "sameSite": "no_restriction",
+            })
+            seen_names.add(str(k))
+
+    return entries
+
+
+def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
+    """
+    Saves an uploaded .txt or .py module file using its own filename
+    (no custom name input required). Returns (ok, message_or_path).
+    """
+    if not uploaded_file or not getattr(uploaded_file, "filename", None):
+        return False, "Koi file select nahi ki gayi"
+
+    safe_name = secure_filename(uploaded_file.filename)
+    if not safe_name:
+        return False, "Invalid file name"
+
+    ext = os.path.splitext(safe_name)[1].lower()
+    if ext not in (".txt", ".py"):
+        return False, "Sirf .txt ya .py file allowed hai"
+
+    os.makedirs(target_dir, exist_ok=True)
+    dest_path = os.path.join(target_dir, safe_name)
+    uploaded_file.save(dest_path)
+    return True, dest_path
 
 
 class BotInstance:
     def __init__(self, settings):
-        self.s = settings
-        self.sid = settings["session_id"]
+        self.s = dict(settings or {})
+        self.sid = self.s["session_id"]
         self.status = "starting"
         self.logs = []
         self.loop = None
@@ -44,9 +211,10 @@ class BotInstance:
     # ---------------- Logging ----------------
     def log(self, msg):
         line = {"t": now_hms(), "msg": str(msg)}
-        self.logs.append(line)
-        if len(self.logs) > MAX_LOGS:
-            self.logs = self.logs[-MAX_LOGS:]
+        with self._lock:
+            self.logs.append(line)
+            if len(self.logs) > MAX_LOGS:
+                self.logs = self.logs[-MAX_LOGS:]
         try:
             print(f"[{self.sid}] {msg}", flush=True)
         except Exception:
@@ -72,7 +240,7 @@ class BotInstance:
     def add_photos(self, new_paths):
         with self._lock:
             cur = list(self.s.get("photos") or [])
-            cur.extend(new_paths)
+            cur.extend(new_paths or [])
             self.s["photos"] = cur
 
     def remove_photo(self, path):
@@ -93,6 +261,7 @@ class BotInstance:
 
     # ---------------- Lifecycle ----------------
     def start(self):
+        self._stop_flag = False
         self.thread = threading.Thread(target=self._thread_main, daemon=True, name=f"bot-{self.sid}")
         self.thread.start()
 
@@ -106,9 +275,84 @@ class BotInstance:
             self.log(f"FATAL: {e}")
             self.log(traceback.format_exc())
             self.status = "error"
+        finally:
+            try:
+                if self.loop and not self.loop.is_closed():
+                    self.loop.close()
+            except Exception:
+                pass
+
+    async def _check_client_logged_in(self, client):
+        if client is None:
+            return False
+        if inspect.iscoroutine(client) or inspect.isawaitable(client):
+            client = await client
+        if hasattr(client, "isLoggedIn"):
+            try:
+                res = await _call_maybe_async(client.isLoggedIn)
+                if bool(res):
+                    return True
+            except Exception:
+                pass
+        uid = getattr(client, "uid", None) or getattr(getattr(client, "state", None), "user_id", None)
+        return bool(uid)
+
+    def _collect_cookie_candidates(self):
+        """
+        Collects appstate (from settings or appstate.json) FIRST, followed by
+        primary cookies and any additional cookie/appstate files so all working
+        sessions get tried automatically.
+        """
+        candidates = []
+        seen_sigs = set()
+
+        def _add_candidate(label, raw_val):
+            parsed = extract_all_cookies(raw_val)
+            if not parsed:
+                return
+            sig = f"{parsed.get('c_user')}|{parsed.get('xs')}"
+            if sig in seen_sigs:
+                return
+            seen_sigs.add(sig)
+            candidates.append((label, parsed))
+
+        if self.s.get("appstate"):
+            _add_candidate("settings_appstate", self.s.get("appstate"))
+
+        for appstate_file in [
+            os.path.join(BASE_DIR, "appstate.json"),
+            os.path.join(SESSIONS_DIR, "appstate.json"),
+        ]:
+            if os.path.isfile(appstate_file):
+                try:
+                    with open(appstate_file, "r", encoding="utf-8", errors="ignore") as fh:
+                        _add_candidate(os.path.basename(appstate_file), fh.read())
+                except Exception:
+                    pass
+
+        if self.s.get("cookies"):
+            _add_candidate("primary", self.s.get("cookies"))
+
+        extra_dirs = [SESSIONS_DIR, os.path.join(BASE_DIR, "cookies")]
+        for d in extra_dirs:
+            if not os.path.isdir(d):
+                continue
+            for fname in sorted(os.listdir(d)):
+                if fname.startswith(f"{self.sid}_") and fname.endswith(".json"):
+                    continue
+                if not fname.lower().endswith((".json", ".txt")):
+                    continue
+                fpath = os.path.join(d, fname)
+                try:
+                    with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                        _add_candidate(fname, fh.read())
+                except Exception:
+                    continue
+
+        return candidates
 
     # ================================================================
-    # MAIN LOGIN — 4 METHODS + WRAPPED COOKIE JSON
+    # MAIN LOGIN — APPSTATE + ALL COOKIES + SAFE COROUTINE HANDLING
     # ================================================================
     async def _main(self):
         if not FBCHAT_AVAILABLE:
@@ -116,113 +360,108 @@ class BotInstance:
             self.status = "error"
             return
 
-        # ---- 1. Normalize cookies (any format) ----
-        cookies = normalize_cookies(self.s.get("cookies"))
-        if not cookies:
-            self.log("❌ Cookies invalid (c_user + xs zaroori)")
+        os.makedirs(SESSIONS_DIR, exist_ok=True)
+        candidates = self._collect_cookie_candidates()
+        if not candidates:
+            self.log("❌ Koi valid appstate ya cookies nahi mili (c_user + xs zaroori)")
             self.status = "error"
             return
 
-        self.log(f"🔑 Cookies parsed: {len(cookies)} entries · c_user={cookies.get('c_user')}")
-
-        # ---- 2. Write MULTIPLE cookie file formats ----
-        cookie_file_wrapped = os.path.join(SESSIONS_DIR, f"{self.sid}_wrapped.json")
-        cookie_file_list = os.path.join(SESSIONS_DIR, f"{self.sid}_list.json")
-        cookie_file_flat = os.path.join(SESSIONS_DIR, f"{self.sid}_flat.json")
-
-        try:
-            c3c_list = cookies_to_c3c_list(cookies)  # list of {name, value, domain...}
-
-            # Format A: {"cookies": [...]}  ← fbchat-muqit preferred
-            with open(cookie_file_wrapped, "w", encoding="utf-8") as f:
-                json.dump({"cookies": c3c_list}, f, indent=2)
-
-            # Format B: [...]  ← raw list
-            with open(cookie_file_list, "w", encoding="utf-8") as f:
-                json.dump(c3c_list, f, indent=2)
-
-            # Format C: {"c_user": "...", "xs": "..."}  ← flat dict
-            with open(cookie_file_flat, "w", encoding="utf-8") as f:
-                json.dump(cookies, f, indent=2)
-
-            self.log(f"🔑 3 cookie files ready ({len(c3c_list)} entries)")
-        except Exception as e:
-            self.log(f"❌ Cookie write fail: {e}")
-            self.status = "error"
-            return
-
-        # ---- 3. Try 4 login methods ----
         login_ok = False
         last_err = None
 
-        # --- Method 1: Client(cookies_file_path=wrapped) ---
-        if not login_ok:
+        for label, cookies in candidates:
+            if self._stop_flag:
+                return
+
+            keys_preview = ", ".join(sorted(cookies.keys()))
+            self.log(f"🔑 Trying [{label}] ({len(cookies)} entries: {keys_preview}) · c_user={cookies.get('c_user')}")
+
+            cookie_file_wrapped = os.path.join(SESSIONS_DIR, f"{self.sid}_wrapped.json")
+            cookie_file_list = os.path.join(SESSIONS_DIR, f"{self.sid}_list.json")
+            cookie_file_flat = os.path.join(SESSIONS_DIR, f"{self.sid}_flat.json")
+
             try:
-                self.log("🔑 Method 1: Client(cookies_file_path=wrapped)...")
-                self.client = Client(cookies_file_path=cookie_file_wrapped)
-                if hasattr(self.client, "isLoggedIn"):
-                    if await self.client.isLoggedIn():
+                c3c_list = build_c3c_entries(cookies)
+                with open(cookie_file_wrapped, "w", encoding="utf-8") as f:
+                    json.dump({"cookies": c3c_list}, f, indent=2)
+                with open(cookie_file_list, "w", encoding="utf-8") as f:
+                    json.dump(c3c_list, f, indent=2)
+                with open(cookie_file_flat, "w", encoding="utf-8") as f:
+                    json.dump(cookies, f, indent=2)
+            except Exception as e:
+                last_err = e
+                self.log(f"❌ Session write fail ({label}): {e}")
+                continue
+
+            if not login_ok:
+                try:
+                    self.log("🔑 Method 1: Client(cookies_file_path=wrapped)...")
+                    c1 = Client(cookies_file_path=cookie_file_wrapped)
+                    if inspect.isawaitable(c1):
+                        c1 = await c1
+                    if await self._check_client_logged_in(c1):
+                        self.client = c1
                         login_ok = True
-                        self.status = "running"
-                        self.log(f"✅ Logged in (M1) UID {getattr(self.client, 'uid', '?')}")
-                elif getattr(self.client, "uid", None):
-                    login_ok = True
-                    self.status = "running"
-                    self.log(f"✅ Logged in (M1 uid) UID {self.client.uid}")
-            except Exception as e:
-                last_err = e
-                self.log(f"Method 1 fail: {e}")
+                except Exception as e:
+                    last_err = e
+                    self.log(f"Method 1 fail: {e}")
 
-        # --- Method 2: Client.startSession(wrapped) ---
-        if not login_ok:
-            try:
-                self.log("🔑 Method 2: Client.startSession(wrapped)...")
-                self.client = await Client.startSession(cookie_file_wrapped)
-                if await self.client.isLoggedIn():
-                    login_ok = True
-                    self.status = "running"
-                    self.log(f"✅ Logged in (M2) UID {self.client.uid}")
-            except Exception as e:
-                last_err = e
-                self.log(f"Method 2 fail: {e}")
+            if not login_ok and hasattr(Client, "startSession"):
+                try:
+                    self.log("🔑 Method 2: Client.startSession(wrapped)...")
+                    c2 = await _call_maybe_async(Client.startSession, cookie_file_wrapped)
+                    if await self._check_client_logged_in(c2):
+                        self.client = c2
+                        login_ok = True
+                except Exception as e:
+                    last_err = e
+                    self.log(f"Method 2 fail: {e}")
 
-        # --- Method 3: Client.startSession(list) ---
-        if not login_ok:
-            try:
-                self.log("🔑 Method 3: Client.startSession(list)...")
-                self.client = await Client.startSession(cookie_file_list)
-                if await self.client.isLoggedIn():
-                    login_ok = True
-                    self.status = "running"
-                    self.log(f"✅ Logged in (M3) UID {self.client.uid}")
-            except Exception as e:
-                last_err = e
-                self.log(f"Method 3 fail: {e}")
+            if not login_ok and hasattr(Client, "startSession"):
+                try:
+                    self.log("🔑 Method 3: Client.startSession(list)...")
+                    c3 = await _call_maybe_async(Client.startSession, cookie_file_list)
+                    if await self._check_client_logged_in(c3):
+                        self.client = c3
+                        login_ok = True
+                except Exception as e:
+                    last_err = e
+                    self.log(f"Method 3 fail: {e}")
 
-        # --- Method 4: State.from_json_cookies → login ---
-        if not login_ok:
-            try:
-                self.log("🔑 Method 4: State.from_json_cookies...")
-                from fbchat_muqit import State
-                state = State.from_json_cookies(cookie_file_wrapped)
-                await state.login()
-                self.client = Client(state=state)
-                if await self.client.isLoggedIn():
-                    login_ok = True
-                    self.status = "running"
-                    self.log(f"✅ Logged in (M4) UID {self.client.uid}")
-            except Exception as e:
-                last_err = e
-                self.log(f"Method 4 fail: {e}")
+            if not login_ok:
+                try:
+                    self.log("🔑 Method 4: State.from_json_cookies...")
+                    from fbchat_muqit import State
+                    state_obj = State.from_json_cookies(cookie_file_wrapped)
+                    if inspect.isawaitable(state_obj):
+                        state_obj = await state_obj
+                    if hasattr(state_obj, "login"):
+                        await _call_maybe_async(state_obj.login)
+                    c4 = Client(state=state_obj)
+                    if inspect.isawaitable(c4):
+                        c4 = await c4
+                    if await self._check_client_logged_in(c4):
+                        self.client = c4
+                        login_ok = True
+                except Exception as e:
+                    last_err = e
+                    self.log(f"Method 4 fail: {e}")
 
-        # ---- 4. Final check ----
+            if login_ok:
+                uid = getattr(self.client, "uid", None) or cookies.get("c_user") or "?"
+                self.status = "running"
+                self.log(f"✅ Logged in via [{label}] UID {uid}")
+                break
+            else:
+                self.log(f"⚠️ [{label}] se login nahi hua, agla appstate/cookie try kar rahe hain...")
+
         if not login_ok:
             self.log(f"❌ Sab login methods fail. Last: {last_err}")
-            self.log("❌ COOKIES EXPIRE HO GAYI — fresh cookies export karo (naya xs chahiye)")
+            self.log("❌ APPSTATE / COOKIES EXPIRE HO GAYI — fresh appstate/cookies export karo")
             self.status = "error"
             return
 
-        # ---- 5. Register handlers + start loops ----
         self._register_handlers()
         asyncio.create_task(self._broadcast_live())
 
@@ -234,21 +473,56 @@ class BotInstance:
             self.log(f"❌ Loop crash: {e}")
             self.status = "error"
 
+    # ---------------- Messenger Send Helper ----------------
+    async def _send_messenger_text(self, thread_id, text, thread_type=None, reply_to_id=None):
+        if not thread_id or not self.client:
+            return
+        t_type = thread_type or (getattr(ThreadType, "GROUP", None) if ThreadType else None)
+
+        # Try with thread_type + reply_to_id if supported
+        sig_params = set()
+        try:
+            sig_params = set(inspect.signature(self.client.sendMessage).parameters.keys())
+        except Exception:
+            pass
+
+        kwargs = {}
+        if t_type is not None and "thread_type" in sig_params:
+            kwargs["thread_type"] = t_type
+        if reply_to_id:
+            for r_key in ("reply_to_id", "reply_to", "quote_id"):
+                if r_key in sig_params:
+                    kwargs[r_key] = reply_to_id
+                    break
+
+        try:
+            if t_type is not None and "thread_type" not in sig_params:
+                await _call_maybe_async(self.client.sendMessage, text, thread_id, t_type, **kwargs)
+            else:
+                await _call_maybe_async(self.client.sendMessage, text, thread_id, **kwargs)
+        except TypeError:
+            # Fallback signature
+            if t_type is not None:
+                await _call_maybe_async(self.client.sendMessage, text, thread_id, t_type)
+            else:
+                await _call_maybe_async(self.client.sendMessage, text, thread_id)
+
     # ---------------- Broadcast Live ----------------
     async def _broadcast_live(self):
         await asyncio.sleep(3)
         try:
-            threads = await self.client.fetchThreadList(limit=30)
+            threads = await _call_maybe_async(self.client.fetchThreadList, limit=30)
         except Exception as e:
             self.log(f"live: fetch fail: {e}")
             return
         count = 0
         for t in threads or []:
+            if self._stop_flag:
+                break
             try:
-                if getattr(t, "type", None) == ThreadType.GROUP:
-                    res = self.client.sendMessage(LIVE_ALERT_TEXT, t.id, ThreadType.GROUP)
-                    if asyncio.iscoroutine(res):
-                        await res
+                t_type = getattr(t, "type", None)
+                if t_type == ThreadType.GROUP or getattr(t, "is_group", False):
+                    await self._send_messenger_text(t.id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
                     count += 1
                     await asyncio.sleep(1.2)
             except Exception as e:
@@ -263,10 +537,13 @@ class BotInstance:
             async def _on_title_change(mid=None, author_id=None, new_title=None, thread_id=None, **kw):
                 if thread_id in self.locked_titles and new_title != self.locked_titles[thread_id]:
                     try:
-                        await client.changeThreadTitle(self.locked_titles[thread_id], thread_id, ThreadType.GROUP)
+                        await _call_maybe_async(
+                            client.changeThreadTitle, self.locked_titles[thread_id], thread_id, ThreadType.GROUP
+                        )
                         await self._send_alert(thread_id, "⚠️ Group name change revert kiya.")
                     except Exception as e:
                         self.log(f"title revert fail: {e}")
+
             if hasattr(client, "onTitleChange"):
                 client.onTitleChange = _on_title_change
 
@@ -276,10 +553,13 @@ class BotInstance:
                 locks = self.locked_nicknames.get(thread_id, {})
                 if str(changed_for) in locks and (new_nickname or "") != locks[str(changed_for)]:
                     try:
-                        await client.changeNickname(locks[str(changed_for)], changed_for, thread_id, ThreadType.GROUP)
+                        await _call_maybe_async(
+                            client.changeNickname, locks[str(changed_for)], changed_for, thread_id, ThreadType.GROUP
+                        )
                         await self._send_alert(thread_id, "⚠️ Nickname change revert kiya.")
                     except Exception as e:
                         self.log(f"nick revert fail: {e}")
+
             if hasattr(client, "onNicknameChange"):
                 client.onNicknameChange = _on_nick_change
 
@@ -287,59 +567,97 @@ class BotInstance:
                 if not added_ids or not thread_id:
                     return
                 try:
-                    if self.client.uid in added_ids:
+                    bot_uid = getattr(self.client, "uid", None) or self.s.get("uid")
+                    if bot_uid and str(bot_uid) in [str(x) for x in added_ids]:
                         prefix = self.s.get("prefix") or DEFAULT_PREFIX
-                        await client.sendMessage(
+                        await self._send_messenger_text(
+                            thread_id,
                             f"🤖 **RK RAJA XWD — LIVE** 🤖\n\n"
-                            f"✅ Bot group me active hai!\n\n"
-                            f"📟 Prefix: `{prefix}` (or `/`)\n"
-                            f"📖 Guide: `/help`",
-                            thread_id, ThreadType.GROUP)
+                            f"✅ Bot Messenger group me active hai!\n\n"
+                            f"📟 Prefix: `{prefix}` (or `/`, ya direct `help`)\n"
+                            f"📖 Guide: `help`",
+                            thread_type=ThreadType.GROUP,
+                        )
                 except Exception as e:
                     self.log(f"live msg fail: {e}")
+
             if hasattr(client, "onPeopleAdded"):
                 client.onPeopleAdded = _on_people_added
 
-            async def _on_msg(message, **kwargs):
+            async def _on_msg(message=None, author_id=None, message_object=None, thread_id=None, **kwargs):
                 try:
-                    text = (getattr(message, "text", "") or "").strip()
+                    msg_obj = message or message_object or kwargs
+                    text = (
+                        getattr(msg_obj, "text", None)
+                        or getattr(msg_obj, "body", None)
+                        or (msg_obj.get("text") if isinstance(msg_obj, dict) else "")
+                        or ""
+                    ).strip()
                     if not text:
                         return
-                    if str(getattr(message, "author_id", "")) != str(self.s["uid"]):
-                        return
-                    thread_id = getattr(message, "thread_id", None)
-                    reply_to = getattr(message, "reply_to_id", None)
 
-                    if thread_id in self._flows:
-                        await self._handle_flow_input(text, thread_id)
+                    sender_id = (
+                        author_id
+                        or getattr(msg_obj, "author_id", None)
+                        or getattr(msg_obj, "sender_id", None)
+                        or (msg_obj.get("author_id") if isinstance(msg_obj, dict) else None)
+                    )
+
+                    admin_uid = self.s.get("uid")
+                    if admin_uid and str(sender_id) != str(admin_uid):
+                        return
+
+                    t_id = (
+                        thread_id
+                        or getattr(msg_obj, "thread_id", None)
+                        or (msg_obj.get("thread_id") if isinstance(msg_obj, dict) else None)
+                    )
+                    reply_to = (
+                        getattr(msg_obj, "reply_to_id", None)
+                        or getattr(msg_obj, "id", None)
+                        or getattr(msg_obj, "mid", None)
+                        or (msg_obj.get("reply_to_id") if isinstance(msg_obj, dict) else None)
+                    )
+                    t_type = getattr(msg_obj, "thread_type", None) or ThreadType.GROUP
+
+                    if t_id in self._flows:
+                        await self._handle_flow_input(text, t_id, t_type, reply_to)
                         return
 
                     prefix = self.s.get("prefix") or DEFAULT_PREFIX
+                    low = text.lower()
+                    if low in ("help", "/help", f"{prefix}help", "h", "/h", f"{prefix}h"):
+                        await self._handle_command("help", t_id, reply_to, t_type)
+                        return
+
                     if text.startswith("/"):
                         cmd_text = text[1:]
-                    elif text.startswith(prefix):
+                    elif prefix and text.startswith(prefix):
                         cmd_text = text[len(prefix):]
                     else:
                         return
-                    await self._handle_command(cmd_text, thread_id, reply_to)
+
+                    await self._handle_command(cmd_text, t_id, reply_to, t_type)
                 except Exception as e:
                     self.log(f"msg handler err: {e}")
+
             if hasattr(client, "onMessage"):
                 client.onMessage = _on_msg
 
-            self.log("📡 Handlers registered")
+            self.log("📡 Messenger handlers registered")
         except Exception as e:
             self.log(f"Handler register fail: {e}")
 
     async def _listen_loop(self):
         try:
             if hasattr(self.client, "listen"):
-                await self.client.listen()
+                await _call_maybe_async(self.client.listen)
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            self.log(f"Listen stop: {e}")
-            self.status = "error"
+            if not self._stop_flag:
+                self.log(f"Listen stop: {e}")
+                self.status = "error"
 
     async def _command_loop(self):
         while not self._stop_flag and self.status == "running":
@@ -352,32 +670,35 @@ class BotInstance:
             await asyncio.sleep(0.4)
 
     # ---------------- Alert ----------------
-    async def _send_alert(self, thread_id, extra=""):
+    async def _send_alert(self, thread_id, extra="", thread_type=None):
         if not thread_id:
             return
+        t_type = thread_type or ThreadType.GROUP
         text = self.s.get("alert_text") or DEFAULT_ALERT_TEXT
         if extra:
             text = f"{text}\n{extra}"
         photo = self._pick_photo()
         try:
-            if photo:
+            if photo and hasattr(self.client, "sendLocalImage"):
                 with open(photo, "rb") as f:
-                    res = self.client.sendLocalImage(f, message=text, thread_id=thread_id, thread_type=ThreadType.GROUP)
-                    if asyncio.iscoroutine(res):
-                        await res
+                    await _call_maybe_async(
+                        self.client.sendLocalImage,
+                        f,
+                        message=text,
+                        thread_id=thread_id,
+                        thread_type=t_type,
+                    )
             else:
-                res = self.client.sendMessage(text, thread_id, ThreadType.GROUP)
-                if asyncio.iscoroutine(res):
-                    await res
+                await self._send_messenger_text(thread_id, text, thread_type=t_type)
         except Exception as e:
             self.log(f"alert fail: {e}")
 
-    # ---------------- NP Flow ----------------
-    async def _start_np_flow(self, thread_id):
+    # ---------------- NP Flow (No custom name step required) ----------------
+    async def _start_np_flow(self, thread_id, thread_type=None, reply_to_id=None):
         if not thread_id:
             return
         if thread_id in self._flows:
-            await self._reply(thread_id, "⚠️ Ek flow already chal raha hai. `cancel` likho pehle.")
+            await self._reply(thread_id, "⚠️ Ek flow already chal raha hai. `cancel` likho pehle.", thread_type, reply_to_id)
             return
 
         py_set, txt_set = set(), set()
@@ -390,9 +711,13 @@ class BotInstance:
 
         all_modules = sorted(txt_set | py_set)
         if not all_modules:
-            await self._reply(thread_id,
+            await self._reply(
+                thread_id,
                 "❌ Koi module nahi mila.\n"
-                "📄 Dashboard se TXT upload karo (name: np1, np2, np3)")
+                "📄 Dashboard se TXT/PY file upload karo (file ka naam hi module name hoga)",
+                thread_type,
+                reply_to_id,
+            )
             return
 
         lines = ["🎯 **NP START** — Module select karo:\n"]
@@ -412,9 +737,9 @@ class BotInstance:
         lines.append("\n📟 Sirf **number** reply karo (1, 2, 3...)")
         lines.append("❌ `cancel` likho → exit")
         self._flows[thread_id] = {"step": "select", "data": {"available": all_modules}}
-        await self._reply(thread_id, "\n".join(lines))
+        await self._reply(thread_id, "\n".join(lines), thread_type, reply_to_id)
 
-    async def _handle_flow_input(self, text, thread_id):
+    async def _handle_flow_input(self, text, thread_id, thread_type=None, reply_to_id=None):
         flow = self._flows.get(thread_id)
         if not flow:
             return
@@ -423,7 +748,7 @@ class BotInstance:
 
         if text.lower() in ("cancel", "exit", "stop"):
             del self._flows[thread_id]
-            await self._reply(thread_id, "❌ NP flow cancelled")
+            await self._reply(thread_id, "❌ NP flow cancelled", thread_type, reply_to_id)
             return
 
         if step == "select":
@@ -431,15 +756,25 @@ class BotInstance:
                 idx = int(text) - 1
                 if idx < 0 or idx >= len(data["available"]):
                     raise ValueError
-                data["module"] = data["available"][idx]
+                mod_name = data["available"][idx]
+                data["module"] = mod_name
+                data["name"] = mod_name
                 flow["step"] = "time"
-                await self._reply(thread_id,
-                    f"✅ Module: **{data['module']}**\n\n"
-                    f"⏱️ Ab **time** dalo (seconds me — e.g. 3, 5, 10)")
+                await self._reply(
+                    thread_id,
+                    f"✅ Module: **{mod_name}**\n\n"
+                    f"⏱️ Ab **time** dalo (seconds me — e.g. 3, 5, 10)",
+                    thread_type,
+                    reply_to_id,
+                )
             except Exception:
-                await self._reply(thread_id,
+                await self._reply(
+                    thread_id,
                     f"❌ Invalid. 1 se {len(data['available'])} ke beech number dalo\n"
-                    f"Ya `cancel` likho")
+                    f"Ya `cancel` likho",
+                    thread_type,
+                    reply_to_id,
+                )
 
         elif step == "time":
             try:
@@ -447,62 +782,57 @@ class BotInstance:
                 if t < 1 or t > 3600:
                     raise ValueError
                 data["time"] = t
-                flow["step"] = "name"
-                await self._reply(thread_id,
-                    f"✅ Time: **{t}s**\n\n"
-                    f"📝 Ab **name** dalo (session ka display name)")
+                flow["step"] = "confirm"
+                await self._reply(
+                    thread_id,
+                    "📋 **CONFIRM**\n"
+                    "━━━━━━━━━━━━━━\n"
+                    f"• Module: **{data['module']}**\n"
+                    f"• Time: **{data['time']}s**\n"
+                    "━━━━━━━━━━━━━━\n\n"
+                    "✅ `start` likho → run\n"
+                    "❌ `cancel` likho → exit",
+                    thread_type,
+                    reply_to_id,
+                )
             except Exception:
-                await self._reply(thread_id, "❌ Valid time (1-3600 sec, e.g. 5)")
-
-        elif step == "name":
-            if not text or len(text) > 50:
-                await self._reply(thread_id, "❌ Valid name (1-50 chars)")
-                return
-            data["name"] = text
-            flow["step"] = "confirm"
-            await self._reply(thread_id,
-                "📋 **CONFIRM**\n"
-                "━━━━━━━━━━━━━━\n"
-                f"• Module: **{data['module']}**\n"
-                f"• Time: **{data['time']}s**\n"
-                f"• Name: **{data['name']}**\n"
-                "━━━━━━━━━━━━━━\n\n"
-                "✅ `start` likho → run\n"
-                "❌ `cancel` likho → exit")
+                await self._reply(thread_id, "❌ Valid time (1-3600 sec, e.g. 5)", thread_type, reply_to_id)
 
         elif step == "confirm":
             if text.lower() in ("start", "yes", "ok", "y", "run"):
                 mod = data["module"]
                 t = data["time"]
-                nm = data["name"]
+                nm = data.get("name") or mod
                 del self._flows[thread_id]
-                await self._run_module_with_config(mod, thread_id, t, nm)
+                await self._run_module_with_config(mod, thread_id, t, nm, thread_type, reply_to_id)
             else:
-                await self._reply(thread_id, "❓ `start` ya `cancel` likho")
+                await self._reply(thread_id, "❓ `start` ya `cancel` likho", thread_type, reply_to_id)
 
-    async def _run_module_with_config(self, name, thread_id, time_sec, display_name):
+    async def _run_module_with_config(self, name, thread_id, time_sec, display_name, thread_type=None, reply_to_id=None):
         py_path = os.path.join(MODULES_DIR, f"{name}.py")
         txt_path = os.path.join(MODULES_DIR, f"{name}.txt")
         if os.path.exists(txt_path):
-            await self._run_txt_module(name, txt_path, thread_id, time_sec, display_name)
+            await self._run_txt_module(name, txt_path, thread_id, time_sec, display_name, thread_type, reply_to_id)
         elif os.path.exists(py_path):
-            await self._run_py_module(name, py_path, thread_id, time_sec, display_name)
+            await self._run_py_module(name, py_path, thread_id, time_sec, display_name, thread_type, reply_to_id)
         else:
-            await self._reply(thread_id, f"❌ Module `{name}` nahi mila")
+            await self._reply(thread_id, f"❌ Module `{name}` nahi mila", thread_type, reply_to_id)
 
-    async def _run_txt_module(self, name, txt_path, thread_id, time_sec, display_name):
+    async def _run_txt_module(self, name, txt_path, thread_id, time_sec, display_name, thread_type=None, reply_to_id=None):
         if self.running_modules.get(name):
-            await self._reply(thread_id, f"⚠️ `{name}` already running — pehle `stop {name}`")
+            await self._reply(thread_id, f"⚠️ `{name}` already running — pehle `stop {name}`", thread_type, reply_to_id)
             return
         try:
             with open(txt_path, "r", encoding="utf-8") as f:
                 msgs = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
         except Exception as e:
-            await self._reply(thread_id, f"❌ Read fail: {e}")
+            await self._reply(thread_id, f"❌ Read fail: {e}", thread_type, reply_to_id)
             return
         if not msgs:
-            await self._reply(thread_id, f"❌ `{name}.txt` khali hai")
+            await self._reply(thread_id, f"❌ `{name}.txt` khali hai", thread_type, reply_to_id)
             return
+
+        t_type = thread_type or ThreadType.GROUP
 
         async def _runner():
             i = 0
@@ -510,9 +840,7 @@ class BotInstance:
                 while True:
                     if thread_id:
                         try:
-                            res = self.client.sendMessage(msgs[i % len(msgs)], thread_id)
-                            if asyncio.iscoroutine(res):
-                                await res
+                            await self._send_messenger_text(thread_id, msgs[i % len(msgs)], thread_type=t_type)
                             i += 1
                         except Exception as e:
                             self.log(f"{name} send err: {e}")
@@ -524,36 +852,44 @@ class BotInstance:
         task = asyncio.create_task(_runner())
         self.running_modules[name] = task
         self.log(f"▶️ {name} started ({display_name})")
-        await self._reply(thread_id,
+        await self._reply(
+            thread_id,
             f"▶️ **{display_name}** started\n"
             f"• File: `{name}.txt` ({len(msgs)} msgs)\n"
             f"• Time: {time_sec}s\n"
-            f"⏹️ Stop: `stop {name}`")
+            f"⏹️ Stop: `stop {name}`",
+            thread_type,
+            reply_to_id,
+        )
 
-    async def _run_py_module(self, name, py_path, thread_id, time_sec, display_name):
+    async def _run_py_module(self, name, py_path, thread_id, time_sec, display_name, thread_type=None, reply_to_id=None):
         if self.running_modules.get(name):
-            await self._reply(thread_id, f"⚠️ `{name}` already running")
+            await self._reply(thread_id, f"⚠️ `{name}` already running", thread_type, reply_to_id)
             return
         try:
             spec = importlib.util.spec_from_file_location(f"mod_{name}_{self.sid}", py_path)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             if not hasattr(mod, "start"):
-                await self._reply(thread_id, f"❌ `{name}` me `start()` nahi hai")
+                await self._reply(thread_id, f"❌ `{name}` me `start()` nahi hai", thread_type, reply_to_id)
                 return
             task = asyncio.create_task(
                 mod.start(self.client, thread_id, self.log, time_sec, display_name)
             )
             self.running_modules[name] = task
-            await self._reply(thread_id,
+            await self._reply(
+                thread_id,
                 f"▶️ **{display_name}** started (py)\n"
                 f"• Module: `{name}`\n"
-                f"• Time: {time_sec}s")
+                f"• Time: {time_sec}s",
+                thread_type,
+                reply_to_id,
+            )
         except Exception as e:
-            await self._reply(thread_id, f"❌ {e}")
+            await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
 
     # ---------------- Commands ----------------
-    async def _handle_command(self, raw, thread_id=None, reply_to_id=None):
+    async def _handle_command(self, raw, thread_id=None, reply_to_id=None, thread_type=None):
         raw = (raw or "").strip()
         if not raw:
             return
@@ -563,143 +899,143 @@ class BotInstance:
         prefix = self.s.get("prefix") or DEFAULT_PREFIX
 
         if cmd in ("help", "h"):
-            await self._reply(thread_id, self._help_text(prefix))
+            await self._reply(thread_id, self._help_text(prefix), thread_type, reply_to_id)
         elif cmd in ("start", "status"):
             active = len([v for v in self.running_modules.values() if v])
-            msg = (f"👑 **RK RAJA XWD** 👑\n🟢 ONLINE\n━━━━━━━━━━━━━━\n"
-                   f"🔒 Title locks: {len(self.locked_titles)}\n"
-                   f"👤 Nick locks: {sum(len(v) for v in self.locked_nicknames.values())}\n"
-                   f"⚙️ Modules: {active}\n"
-                   f"📸 Photos: {len(self._photos())} ({self.s.get('rotation_mode')})\n"
-                   f"👤 Admin UID: `{self.s.get('uid')}`\n"
-                   f"━━━━━━━━━━━━━━\n📖 `{prefix}help`")
-            await self._reply(thread_id, msg)
+            msg = (
+                f"👑 **RK RAJA XWD** 👑\n🟢 ONLINE\n━━━━━━━━━━━━━━\n"
+                f"🔒 Title locks: {len(self.locked_titles)}\n"
+                f"👤 Nick locks: {sum(len(v) for v in self.locked_nicknames.values())}\n"
+                f"⚙️ Modules: {active}\n"
+                f"📸 Photos: {len(self._photos())} ({self.s.get('rotation_mode')})\n"
+                f"👤 Admin UID: `{self.s.get('uid')}`\n"
+                f"━━━━━━━━━━━━━━\n📖 `help`"
+            )
+            await self._reply(thread_id, msg, thread_type, reply_to_id)
         elif cmd == "locktitle":
             if not arg or not thread_id:
-                await self._reply(thread_id, f"Usage: `{prefix}locktitle <new name>`")
+                await self._reply(thread_id, f"Usage: `{prefix}locktitle <new name>`", thread_type, reply_to_id)
                 return
             self.locked_titles[thread_id] = arg
             try:
-                await self.client.changeThreadTitle(arg, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Group name lock: **{arg}**\n🛡️ Auto-revert on change")
+                await _call_maybe_async(self.client.changeThreadTitle, arg, thread_id, ThreadType.GROUP)
+                await self._reply(thread_id, f"✅ Group name lock: **{arg}**\n🛡️ Auto-revert on change", thread_type, reply_to_id)
             except Exception as e:
-                await self._reply(thread_id, f"❌ {e}")
+                await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
         elif cmd == "unlocktitle":
             if thread_id:
                 self.locked_titles.pop(thread_id, None)
-                await self._reply(thread_id, "🔓 Group name unlocked")
+                await self._reply(thread_id, "🔓 Group name unlocked", thread_type, reply_to_id)
         elif cmd == "nicklock":
             if not arg or not thread_id or not reply_to_id:
-                await self._reply(thread_id, f"Reply kisi member ke msg par, phir: `{prefix}nicklock <nickname>`")
+                await self._reply(thread_id, f"Reply kisi member ke msg par, phir: `{prefix}nicklock <nickname>`", thread_type, reply_to_id)
                 return
             try:
-                target = (await self.client.fetchMessageInfo(reply_to_id)).author_id
+                info = await _call_maybe_async(self.client.fetchMessageInfo, reply_to_id)
+                target = getattr(info, "author_id", None)
             except Exception as e:
-                await self._reply(thread_id, f"❌ {e}")
+                await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
                 return
             self.locked_nicknames.setdefault(thread_id, {})[str(target)] = arg
             try:
-                await self.client.changeNickname(arg, target, thread_id, ThreadType.GROUP)
-                await self._reply(thread_id, f"✅ Nickname lock: **{arg}**\n🛡️ Auto-revert")
+                await _call_maybe_async(self.client.changeNickname, arg, target, thread_id, ThreadType.GROUP)
+                await self._reply(thread_id, f"✅ Nickname lock: **{arg}**\n🛡️ Auto-revert", thread_type, reply_to_id)
             except Exception as e:
-                await self._reply(thread_id, f"❌ {e}")
+                await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
         elif cmd == "nickunlock":
             if not thread_id or not reply_to_id:
-                await self._reply(thread_id, "Reply karke likho `nickunlock`")
+                await self._reply(thread_id, "Reply karke likho `nickunlock`", thread_type, reply_to_id)
                 return
             try:
-                target = str((await self.client.fetchMessageInfo(reply_to_id)).author_id)
+                info = await _call_maybe_async(self.client.fetchMessageInfo, reply_to_id)
+                target = str(getattr(info, "author_id", ""))
             except Exception as e:
-                await self._reply(thread_id, f"❌ {e}")
+                await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
                 return
             self.locked_nicknames.get(thread_id, {}).pop(target, None)
-            await self._reply(thread_id, "🔓 Nickname unlocked")
+            await self._reply(thread_id, "🔓 Nickname unlocked", thread_type, reply_to_id)
         elif cmd in ("npstart", "np"):
-            await self._start_np_flow(thread_id)
+            await self._start_np_flow(thread_id, thread_type, reply_to_id)
         elif cmd == "run":
             if not arg:
-                await self._reply(thread_id, f"Menu ke liye: `{prefix}npstart`")
+                await self._reply(thread_id, f"Menu ke liye: `{prefix}npstart`", thread_type, reply_to_id)
                 return
-            await self._run_module_with_config(arg.lower(), thread_id, 3, arg)
+            await self._run_module_with_config(arg.lower(), thread_id, 3, arg, thread_type, reply_to_id)
         elif cmd == "stop":
             if not arg:
-                await self._reply(thread_id, f"Usage: `{prefix}stop np1`")
+                await self._reply(thread_id, f"Usage: `{prefix}stop np1`", thread_type, reply_to_id)
                 return
-            await self._stop_module(arg.lower(), thread_id)
+            await self._stop_module(arg.lower(), thread_id, thread_type=thread_type, reply_to_id=reply_to_id)
         elif cmd == "stopall":
             for n in list(self.running_modules.keys()):
-                await self._stop_module(n, thread_id, quiet=True)
-            await self._reply(thread_id, "⏹️ All modules stopped")
+                await self._stop_module(n, thread_id, quiet=True, thread_type=thread_type, reply_to_id=reply_to_id)
+            await self._reply(thread_id, "⏹️ All modules stopped", thread_type, reply_to_id)
         elif cmd == "list":
             files = []
             if os.path.isdir(MODULES_DIR):
                 files = [f[:-4] for f in os.listdir(MODULES_DIR) if f.endswith(".txt")]
                 files += [f[:-3] for f in os.listdir(MODULES_DIR) if f.endswith(".py")]
             running = [k for k, v in self.running_modules.items() if v]
-            await self._reply(thread_id,
+            await self._reply(
+                thread_id,
                 f"📦 Available: `{', '.join(sorted(set(files))) or 'none'}`\n"
-                f"▶️ Running: `{', '.join(running) or 'none'}`")
+                f"▶️ Running: `{', '.join(running) or 'none'}`",
+                thread_type,
+                reply_to_id,
+            )
         elif cmd == "testalert":
-            await self._send_alert(thread_id, "🧪 Test alert")
+            await self._send_alert(thread_id, "🧪 Test alert", thread_type=thread_type)
         else:
-            await self._reply(thread_id, f"❓ Unknown: `{cmd}`\n`{prefix}help`")
+            await self._reply(thread_id, f"❓ Unknown: `{cmd}`\n`help` likho saare commands ke liye", thread_type, reply_to_id)
 
     def _help_text(self, prefix):
         p = prefix
         return (
-            "👑 **RK RAJA XWD — FULL GUIDE** 👑\n"
+            "👑 **RK RAJA XWD — ALL COMMANDS** 👑\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
+            "📖 **HELP & STATUS**\n"
+            f"  `help` / `{p}help` / `/help` — saare commands\n"
+            f"  `status` / `{p}status` / `start` — bot status\n\n"
             "🔒 **GROUP NAME LOCK**\n"
             f"  `{p}locktitle <name>` — set + lock\n"
-            f"  `{p}unlocktitle` — unlock\n"
-            "  → Auto-revert + photo alert on change\n\n"
+            f"  `{p}unlocktitle` — unlock\n\n"
             "👤 **NICKNAME LOCK**\n"
-            f"  Reply + `{p}nicklock <nickname>`\n"
-            f"  Reply + `{p}nickunlock`\n"
-            "  → Auto-revert + photo alert\n\n"
-            "⚙️ **NP SPAM (TXT FILES)**\n"
-            f"  `{p}npstart` — menu kholo\n"
-            "  → Module select (np1, np2, np3...)\n"
-            "  → Time dalo (seconds)\n"
-            "  → Name dalo (display)\n"
-            "  → `start` likho → run\n"
-            f"  `{p}stop np1` — stop\n"
-            f"  `{p}stopall` — sab band\n"
-            f"  `{p}list` — all modules\n\n"
-            "📸 **PHOTOS & ALERTS**\n"
-            "  Dashboard se upload\n"
-            f"  `{p}testalert` — test\n\n"
-            "📊 **OTHER**\n"
-            f"  `{p}status` — bot status\n"
-            f"  `{p}help` — ye guide\n\n"
+            f"  Reply + `{p}nicklock <nickname>` — lock\n"
+            f"  Reply + `{p}nickunlock` — unlock\n\n"
+            "⚙️ **NP SPAM & MODULES**\n"
+            f"  `{p}npstart` / `np` — interactive menu\n"
+            f"  `{p}run <module>` — direct module run\n"
+            f"  `{p}stop <module>` — module stop\n"
+            f"  `{p}stopall` — sab modules band\n"
+            f"  `{p}list` — available & running list\n\n"
+            "📸 **ALERTS**\n"
+            f"  `{p}testalert` — test photo/text alert\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "🔐 **Only Admin UID can run commands**\n"
-            "📄 **TXT Files:** Dashboard → TXT Modules → Upload\n\n"
-            "🔥 **RK RAJA XWD — FULL CONTROL** 🔥"
+            f"🔐 **Admin UID:** `{self.s.get('uid') or 'Any'}`\n"
+            "📄 **Upload:** File ke original naam se module save hota hai\n\n"
+            "🔥 **RK RAJA XWD — MESSENGER CONTROL** 🔥"
         )
 
-    async def _reply(self, thread_id, text):
+    async def _reply(self, thread_id, text, thread_type=None, reply_to_id=None):
         if not thread_id:
             self.log(f"→ {text}")
             return
         try:
-            res = self.client.sendMessage(text, thread_id, ThreadType.GROUP)
-            if asyncio.iscoroutine(res):
-                await res
+            await self._send_messenger_text(thread_id, text, thread_type=thread_type, reply_to_id=reply_to_id)
         except Exception as e:
             self.log(f"reply fail: {e}")
 
-    async def _stop_module(self, name, thread_id=None, quiet=False):
+    async def _stop_module(self, name, thread_id=None, quiet=False, thread_type=None, reply_to_id=None):
         task = self.running_modules.get(name)
         if task:
             task.cancel()
             self.running_modules[name] = None
             self.log(f"⏹️ {name} stopped")
             if not quiet:
-                await self._reply(thread_id, f"⏹️ `{name}` stopped")
+                await self._reply(thread_id, f"⏹️ `{name}` stopped", thread_type, reply_to_id)
         else:
             if not quiet:
-                await self._reply(thread_id, f"⚠️ `{name}` chal nahi raha")
+                await self._reply(thread_id, f"⚠️ `{name}` chal nahi raha", thread_type, reply_to_id)
 
     def enqueue(self, cmd, thread_id=None):
         self._cmd_queue.append({"cmd": cmd, "thread_id": thread_id})
@@ -727,17 +1063,24 @@ class BotInstance:
                         mods.append({"name": f[:-4], "type": "txt", "count": 0})
                 elif f.endswith(".py"):
                     mods.append({"name": f[:-3], "type": "py", "count": 0})
-        return {"session_id": self.sid, "status": self.status, "uid": self.s.get("uid"),
-                "prefix": self.s.get("prefix"), "alert_text": self.s.get("alert_text"),
-                "locks": len(self.locked_titles),
-                "nickname_locks": sum(len(v) for v in self.locked_nicknames.values()),
-                "modules_running": [k for k, v in self.running_modules.items() if v],
-                "modules_available": mods,
-                "active_flows": len(self._flows),
-                "logs": self.logs[-60:], "uptime": int(time.time() - self.started_at),
-                "last_error": self._last_error, "photos_count": len(photos),
-                "photos": [os.path.basename(p) for p in photos],
-                "rotation_mode": self.s.get("rotation_mode", DEFAULT_ROTATION_MODE)}
+        return {
+            "session_id": self.sid,
+            "status": self.status,
+            "uid": self.s.get("uid"),
+            "prefix": self.s.get("prefix"),
+            "alert_text": self.s.get("alert_text"),
+            "locks": len(self.locked_titles),
+            "nickname_locks": sum(len(v) for v in self.locked_nicknames.values()),
+            "modules_running": [k for k, v in self.running_modules.items() if v],
+            "modules_available": mods,
+            "active_flows": len(self._flows),
+            "logs": self.logs[-60:],
+            "uptime": int(time.time() - self.started_at),
+            "last_error": self._last_error,
+            "photos_count": len(photos),
+            "photos": [os.path.basename(p) for p in photos],
+            "rotation_mode": self.s.get("rotation_mode", DEFAULT_ROTATION_MODE),
+        }
 
 
 class BotManager:
