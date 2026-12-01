@@ -1,20 +1,48 @@
 # app.py
-import os, uuid, time, traceback
+import os
+import uuid
+import time
+import json
+import traceback
 from functools import wraps
-from flask import (Flask, request, render_template, jsonify, redirect,
-                   url_for, session, send_from_directory)
-from config import (SECRET_KEY, APP_PASSWORD, UPLOADS_DIR, SESSIONS_DIR, MODULES_DIR,
-                    DEFAULT_ALERT_TEXT, DEFAULT_PREFIX, MAX_PHOTOS,
-                    PHOTO_ROTATION_MODES, DEFAULT_ROTATION_MODE)
-from utils import (normalize_cookies, save_session, load_session,
-                   delete_session, list_sessions, ensure_dirs)
-from bot_manager import bot_manager
+from flask import (
+    Flask,
+    request,
+    render_template,
+    jsonify,
+    redirect,
+    url_for,
+    session,
+    send_from_directory,
+)
+from config import (
+    SECRET_KEY,
+    APP_PASSWORD,
+    UPLOADS_DIR,
+    SESSIONS_DIR,
+    MODULES_DIR,
+    DEFAULT_ALERT_TEXT,
+    DEFAULT_PREFIX,
+    MAX_PHOTOS,
+    PHOTO_ROTATION_MODES,
+    DEFAULT_ROTATION_MODE,
+)
+from utils import (
+    normalize_cookies,
+    save_session,
+    load_session,
+    delete_session,
+    list_sessions,
+    ensure_dirs,
+)
+from bot_manager import bot_manager, extract_all_cookies
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY
 ensure_dirs()
 os.makedirs(UPLOADS_DIR, exist_ok=True)
 os.makedirs(MODULES_DIR, exist_ok=True)
+os.makedirs(SESSIONS_DIR, exist_ok=True)
 
 
 @app.errorhandler(Exception)
@@ -38,7 +66,8 @@ def _ext(name):
 
 
 def _safe_name(name):
-    return "".join(c for c in name if c.isalnum() or c in "_-").strip()
+    cleaned = "".join(c for c in name if c.isalnum() or c in "_-").strip()
+    return cleaned.lower()
 
 
 @app.route("/healthz")
@@ -65,20 +94,28 @@ def logout():
 @app.route("/")
 @login_required
 def index():
-    return render_template("index.html", default_prefix=DEFAULT_PREFIX,
-        default_alert=DEFAULT_ALERT_TEXT, default_rotation=DEFAULT_ROTATION_MODE,
-        max_photos=MAX_PHOTOS)
+    return render_template(
+        "index.html",
+        default_prefix=DEFAULT_PREFIX,
+        default_alert=DEFAULT_ALERT_TEXT,
+        default_rotation=DEFAULT_ROTATION_MODE,
+        max_photos=MAX_PHOTOS,
+    )
 
 
 @app.route("/dashboard/<sid>")
 @login_required
 def dashboard(sid):
     if not bot_manager.has(sid):
-        return redirect(url_for("index"))
+        payload = load_session(sid)
+        if payload:
+            bot_manager.start(payload)
+        else:
+            return redirect(url_for("index"))
     return render_template("dashboard.html", session_id=sid)
 
 
-# ============ START BOT ============
+# ============ START BOT (APPSTATE + ALL COOKIES) ============
 @app.route("/api/start", methods=["POST"])
 @login_required
 def api_start():
@@ -87,12 +124,49 @@ def api_start():
         prefix = (request.form.get("prefix") or DEFAULT_PREFIX).strip()
         alert = (request.form.get("alert_text") or DEFAULT_ALERT_TEXT).strip()
         cookies_raw = (request.form.get("cookies") or "").strip()
+        appstate_raw = (request.form.get("appstate") or "").strip()
         rot = (request.form.get("rotation_mode") or DEFAULT_ROTATION_MODE).strip()
-        if not uid or not cookies_raw:
-            return jsonify({"error": "UID + cookies zaroori"}), 400
-        cookies = normalize_cookies(cookies_raw)
-        if not cookies:
-            return jsonify({"error": "Cookies invalid (c_user + xs chahiye)"}), 400
+
+        # Optional uploaded appstate file
+        appstate_file = request.files.get("appstate_file")
+        if appstate_file and appstate_file.filename:
+            try:
+                file_content = appstate_file.read().decode("utf-8", errors="ignore").strip()
+                if file_content:
+                    appstate_raw = file_content
+            except Exception:
+                pass
+
+        # Fallback: appstate.json on disk
+        if not appstate_raw:
+            for candidate_path in [
+                os.path.join(os.path.dirname(os.path.abspath(__file__)), "appstate.json"),
+                os.path.join(SESSIONS_DIR, "appstate.json"),
+            ]:
+                if os.path.isfile(candidate_path):
+                    try:
+                        with open(candidate_path, "r", encoding="utf-8", errors="ignore") as af:
+                            appstate_raw = af.read().strip()
+                        if appstate_raw:
+                            break
+                    except Exception:
+                        pass
+
+        if not cookies_raw and not appstate_raw:
+            return jsonify({"error": "Cookies ya Appstate zaroori hai"}), 400
+
+        cookies = extract_all_cookies(cookies_raw) or normalize_cookies(cookies_raw)
+        appstate_cookies = extract_all_cookies(appstate_raw)
+
+        if not cookies and not appstate_cookies:
+            return jsonify({"error": "Cookies/Appstate invalid (c_user + xs chahiye)"}), 400
+
+        active_cookies = appstate_cookies or cookies
+        if not uid:
+            uid = str(active_cookies.get("c_user") or "").strip()
+        if not uid:
+            return jsonify({"error": "Admin UID ya c_user zaroori hai"}), 400
+
         sid = uuid.uuid4().hex[:10]
         updir = os.path.join(UPLOADS_DIR, sid)
         os.makedirs(updir, exist_ok=True)
@@ -102,9 +176,17 @@ def api_start():
                 p = os.path.join(updir, f"photo_{int(time.time())}_{i}{_ext(f.filename)}")
                 f.save(p)
                 photos.append(p)
-        settings = {"session_id": sid, "uid": uid, "prefix": prefix or "!",
-                    "alert_text": alert, "cookies": cookies, "photos": photos,
-                    "rotation_mode": rot if rot in PHOTO_ROTATION_MODES else DEFAULT_ROTATION_MODE}
+
+        settings = {
+            "session_id": sid,
+            "uid": uid,
+            "prefix": prefix or "!",
+            "alert_text": alert,
+            "cookies": cookies or active_cookies,
+            "appstate": appstate_raw or None,
+            "photos": photos,
+            "rotation_mode": rot if rot in PHOTO_ROTATION_MODES else DEFAULT_ROTATION_MODE,
+        }
         save_session(sid, settings)
         if not bot_manager.start(settings):
             delete_session(sid)
@@ -133,7 +215,9 @@ def api_status(sid):
 @login_required
 def api_command(sid):
     data = request.json or {}
-    return jsonify({"ok": bot_manager.send_command(sid, (data.get("cmd") or "").strip())})
+    cmd = (data.get("cmd") or "").strip()
+    thread_id = data.get("thread_id")
+    return jsonify({"ok": bot_manager.send_command(sid, cmd, thread_id=thread_id)})
 
 
 # ============ PHOTOS ============
@@ -195,31 +279,38 @@ def api_restore(sid):
     return jsonify({"ok": bot_manager.start(payload)})
 
 
-# ============ TXT MODULES ============
+# ============ TXT MODULES (NO CUSTOM NAME OPTION) ============
 @app.route("/api/upload_txt", methods=["POST"])
 @login_required
 def api_upload_txt():
-    name = (request.form.get("name") or "").strip().lower()
     f = request.files.get("file")
-    if not name or not f:
-        return jsonify({"ok": False, "error": "name + file dono chahiye"}), 400
-    safe = _safe_name(name)
+    if not f or not f.filename:
+        return jsonify({"ok": False, "error": "File select karo"}), 400
+
+    base_filename = os.path.basename(f.filename)
+    stem, ext = os.path.splitext(base_filename)
+    if ext.lower() != ".txt":
+        return jsonify({"ok": False, "error": "Sirf .txt file upload karo"}), 400
+
+    safe = _safe_name(stem)
     if not safe:
-        return jsonify({"ok": False, "error": "invalid name"}), 400
-    if len(safe) > 30:
-        return jsonify({"ok": False, "error": "name too long"}), 400
+        return jsonify({"ok": False, "error": "Invalid file name"}), 400
+    if len(safe) > 40:
+        safe = safe[:40]
+
     try:
         content = f.read().decode("utf-8", errors="ignore")
     except Exception as e:
         return jsonify({"ok": False, "error": f"read fail: {e}"}), 400
     if not content.strip():
         return jsonify({"ok": False, "error": "file khali hai"}), 400
+
     os.makedirs(MODULES_DIR, exist_ok=True)
     path = os.path.join(MODULES_DIR, f"{safe}.txt")
     with open(path, "w", encoding="utf-8") as out:
         out.write(content)
     cnt = sum(1 for l in content.splitlines() if l.strip() and not l.strip().startswith("#"))
-    return jsonify({"ok": True, "name": safe, "lines": cnt})
+    return jsonify({"ok": True, "name": safe, "filename": f"{safe}.txt", "lines": cnt})
 
 
 @app.route("/api/txt_modules")
@@ -259,6 +350,19 @@ def api_del_txt(name):
 @login_required
 def serve_upload(path):
     return send_from_directory(UPLOADS_DIR, path)
+
+
+# Auto-restore saved sessions on startup if enabled
+if os.environ.get("AUTO_RESTORE_SESSIONS", "1") == "1":
+    try:
+        for item in list_sessions() or []:
+            sid_item = item.get("session_id") if isinstance(item, dict) else str(item)
+            if sid_item and not bot_manager.has(sid_item):
+                payload = load_session(sid_item)
+                if payload:
+                    bot_manager.start(payload)
+    except Exception as _restore_err:
+        print(f"[app] auto-restore skipped: {_restore_err}", flush=True)
 
 
 if __name__ == "__main__":
