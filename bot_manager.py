@@ -8,6 +8,7 @@ import inspect
 import importlib.util
 import threading
 import traceback
+from http.cookiejar import CookieJar, Cookie
 from werkzeug.utils import secure_filename
 
 from config import (
@@ -21,6 +22,13 @@ from config import (
     DEFAULT_ROTATION_MODE,
 )
 from utils import now_hms, normalize_cookies, cookies_to_c3c_list
+
+try:
+    import aiohttp
+    AIOHTTP_AVAILABLE = True
+except Exception:
+    aiohttp = None
+    AIOHTTP_AVAILABLE = False
 
 try:
     from fbchat_muqit import Client, ThreadType
@@ -92,7 +100,11 @@ def _extract_dict_from_appstate_obj(obj) -> dict:
         for item in obj:
             if isinstance(item, dict):
                 name = item.get("name") or item.get("key") or item.get("Name") or item.get("Key")
-                val = item.get("value") if item.get("value") is not None else (item.get("Value") if item.get("Value") is not None else item.get("val"))
+                val = (
+                    item.get("value")
+                    if item.get("value") is not None
+                    else (item.get("Value") if item.get("Value") is not None else item.get("val"))
+                )
                 if name and val is not None:
                     out.setdefault(str(name).strip(), str(val).strip())
             elif isinstance(item, str):
@@ -164,6 +176,32 @@ def build_c3c_entries(cookies_dict: dict) -> list:
     return entries
 
 
+def build_cookie_jar(cookies_dict: dict) -> CookieJar:
+    jar = CookieJar()
+    for name, val in (cookies_dict or {}).items():
+        c = Cookie(
+            version=0,
+            name=str(name),
+            value=str(val),
+            port=None,
+            port_specified=False,
+            domain=".facebook.com",
+            domain_specified=True,
+            domain_initial_dot=True,
+            path="/",
+            path_specified=True,
+            secure=True,
+            expires=None,
+            discard=True,
+            comment=None,
+            comment_url=None,
+            rest={},
+            rfc2109=False,
+        )
+        jar.set_cookie(c)
+    return jar
+
+
 def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
     if not uploaded_file or not getattr(uploaded_file, "filename", None):
         return False, "Koi file select nahi ki gayi"
@@ -190,6 +228,7 @@ class BotInstance:
         self.logs = []
         self.loop = None
         self.client = None
+        self._http_session = None
         self.thread = None
         self.running_modules = {}
         self.locked_titles = {}
@@ -270,6 +309,11 @@ class BotInstance:
             self.status = "error"
         finally:
             try:
+                if self._http_session and not self._http_session.closed and self.loop and not self.loop.is_closed():
+                    self.loop.run_until_complete(self._http_session.close())
+            except Exception:
+                pass
+            try:
                 if self.loop and not self.loop.is_closed():
                     self.loop.close()
             except Exception:
@@ -339,6 +383,49 @@ class BotInstance:
 
         return candidates
 
+    async def _try_state_login(self, state_obj, cookies_dict):
+        """
+        Safely calls state_obj.login(...) supporting both 0-arg and (session, jar) signatures.
+        """
+        if not hasattr(state_obj, "login"):
+            return state_obj
+
+        sig = None
+        try:
+            sig = inspect.signature(state_obj.login)
+        except Exception:
+            pass
+
+        # Inspect non-self parameters
+        params = []
+        if sig:
+            for p_name, p_obj in sig.parameters.items():
+                if p_name == "self":
+                    continue
+                if p_obj.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+                    if p_obj.default is inspect.Parameter.empty:
+                        params.append(p_name)
+
+        if len(params) == 0:
+            try:
+                return await _call_maybe_async(state_obj.login)
+            except TypeError:
+                pass
+
+        jar = build_cookie_jar(cookies_dict)
+        if AIOHTTP_AVAILABLE:
+            if self._http_session is None or self._http_session.closed:
+                self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+            try:
+                return await _call_maybe_async(state_obj.login, self._http_session, jar)
+            except TypeError:
+                try:
+                    return await _call_maybe_async(state_obj.login, jar, self._http_session)
+                except TypeError:
+                    pass
+
+        return await _call_maybe_async(state_obj.login, None, jar)
+
     async def _main(self):
         if not FBCHAT_AVAILABLE:
             self.log("❌ fbchat-muqit install nahi hai")
@@ -378,16 +465,17 @@ class BotInstance:
                 self.log(f"❌ Session write fail ({label}): {e}")
                 continue
 
-            # Method 1: State.from_json_cookies(list) -> login -> Client(state=...)
+            # Method 1: State.from_json_cookies(list) -> login(session, jar) -> Client(state=...)
             if not login_ok:
                 try:
-                    self.log("🔑 Method 1: State.from_json_cookies(list)...")
+                    self.log("🔑 Method 1: State.from_json_cookies(list) + login(session, jar)...")
                     from fbchat_muqit import State
                     state_obj = State.from_json_cookies(cookie_file_list)
                     if inspect.isawaitable(state_obj):
                         state_obj = await state_obj
-                    if hasattr(state_obj, "login"):
-                        await _call_maybe_async(state_obj.login)
+                    logged_state = await self._try_state_login(state_obj, cookies)
+                    if logged_state is not None and not isinstance(logged_state, bool):
+                        state_obj = logged_state
                     c1 = Client(state=state_obj)
                     if inspect.isawaitable(c1):
                         c1 = await c1
