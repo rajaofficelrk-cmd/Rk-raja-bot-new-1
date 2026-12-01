@@ -220,6 +220,86 @@ def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
     return True, dest_path
 
 
+class CookieFallbackClient:
+    """Fallback client when fbchat-muqit token extraction fails on cloud IP."""
+
+    def __init__(self, uid: str, cookies: dict, session, log_fn):
+        self.uid = str(uid)
+        self.cookies = dict(cookies or {})
+        self.session = session
+        self.log = log_fn
+        self._dtsg = None
+
+    async def isLoggedIn(self):
+        return bool(self.uid and self.cookies.get("xs"))
+
+    async def _ensure_token(self):
+        if self._dtsg:
+            return self._dtsg
+        if not self.session or self.session.closed:
+            return None
+        headers = {
+            "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()),
+            "Referer": "https://mbasic.facebook.com/",
+        }
+        for url in (
+            "https://mbasic.facebook.com/",
+            "https://m.facebook.com/",
+            "https://www.facebook.com/",
+        ):
+            try:
+                async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
+                    html = await resp.text(errors="ignore")
+                    for marker in ('name="fb_dtsg" value="', '"fb_dtsg":"', '"token":"'):
+                        idx = html.find(marker)
+                        if idx != -1:
+                            start = idx + len(marker)
+                            end = html.find('"', start)
+                            if end > start:
+                                tok = html[start:end].strip()
+                                if len(tok) > 8:
+                                    self._dtsg = tok
+                                    return tok
+            except Exception:
+                continue
+        return None
+
+    async def sendMessage(self, text, thread_id, thread_type=None, **kwargs):
+        if not self.session or self.session.closed:
+            raise RuntimeError("Fallback HTTP session closed")
+        tok = await self._ensure_token()
+        headers = {
+            "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()),
+            "Referer": "https://mbasic.facebook.com/",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        payload = {
+            "body": text,
+            "tids": str(thread_id),
+            "ids": str(thread_id),
+            "fb_dtsg": tok or "",
+            "__user": self.uid,
+        }
+        for action_url in (
+            "https://mbasic.facebook.com/messages/send/?icm=1",
+            "https://m.facebook.com/messages/send/",
+        ):
+            try:
+                async with self.session.post(action_url, data=payload, headers=headers, allow_redirects=True) as resp:
+                    if resp.status in (200, 201, 202, 302):
+                        return True
+            except Exception as e:
+                self.log(f"Fallback send err ({action_url}): {e}")
+        raise RuntimeError("Fallback message send failed")
+
+    async def fetchThreadList(self, limit=30):
+        return []
+
+    async def listen(self):
+        while True:
+            await asyncio.sleep(5)
+
+
 class BotInstance:
     def __init__(self, settings):
         self.s = dict(settings or {})
@@ -511,6 +591,21 @@ class BotInstance:
                         return c, None
                 except TypeError:
                     continue
+        except Exception as e:
+            last_err = e
+
+        # 5. Direct cookie session fallback (bypasses async_get_token crash)
+        try:
+            sess = await self._get_or_create_session()
+            if sess is not None and cookies.get("c_user") and cookies.get("xs"):
+                self.log("🔄 Using direct cookie session fallback...")
+                fb_client = CookieFallbackClient(
+                    uid=cookies.get("c_user"),
+                    cookies=cookies,
+                    session=sess,
+                    log_fn=self.log,
+                )
+                return fb_client, None
         except Exception as e:
             last_err = e
 
