@@ -41,7 +41,7 @@ except Exception as e:
     print(f"[bot_manager] fbchat-muqit NOT available: {e}", flush=True)
 
 
-LIVE_ALERT_TEXT = "🚀 RK RAJA XWD BOT LIVE 🚀\n✅ Bot active hai!\n📖 Guide: `help`"
+LIVE_ALERT_TEXT = "i am here guys welcome karo hamara rk raja xwd here"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -700,23 +700,44 @@ class BotInstance:
 
     async def _broadcast_live(self):
         await asyncio.sleep(3)
+        sent_threads = set()
+        count = 0
+
+        target_gc = (
+            self.s.get("thread_id")
+            or self.s.get("gc_id")
+            or self.s.get("group_id")
+        )
+        if target_gc:
+            try:
+                await self._send_messenger_text(str(target_gc), LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
+                sent_threads.add(str(target_gc))
+                count += 1
+            except Exception as e:
+                self.log(f"live gc msg fail ({target_gc}): {e}")
+
         try:
             threads = await _call_maybe_async(self.client.fetchThreadList, limit=30)
         except Exception as e:
             self.log(f"live: fetch fail: {e}")
-            return
-        count = 0
+            threads = []
+
         for t in threads or []:
             if self._stop_flag:
                 break
+            t_id = str(getattr(t, "id", "") or "")
+            if not t_id or t_id in sent_threads:
+                continue
             try:
                 t_type = getattr(t, "type", None)
                 if t_type == ThreadType.GROUP or getattr(t, "is_group", False):
-                    await self._send_messenger_text(t.id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
+                    await self._send_messenger_text(t_id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
+                    sent_threads.add(t_id)
                     count += 1
                     await asyncio.sleep(1.2)
             except Exception as e:
-                self.log(f"live msg fail {getattr(t, 'id', '?')}: {e}")
+                self.log(f"live msg fail {t_id or '?'}: {e}")
+
         self.log(f"✅ Live alert sent to {count} groups")
 
     def _register_handlers(self):
@@ -792,8 +813,8 @@ class BotInstance:
                         or (msg_obj.get("author_id") if isinstance(msg_obj, dict) else None)
                     )
 
-                    admin_uid = self.s.get("uid")
-                    if admin_uid and str(sender_id) != str(admin_uid):
+                    admin_uid = str(self.s.get("uid") or "").strip()
+                    if not admin_uid or str(sender_id or "").strip() != admin_uid:
                         return
 
                     t_id = (
