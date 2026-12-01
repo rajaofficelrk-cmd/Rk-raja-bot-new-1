@@ -400,6 +400,36 @@ class BotInstance:
             return self._http_session
         return None
 
+    async def _try_state_login(self, state_obj, cookies_dict):
+        if state_obj is None:
+            return None
+
+        jar = build_cookie_jar(cookies_dict)
+        sess = await self._get_or_create_session()
+
+        for method_name in ("from_cookies", "load_cookies", "set_cookies"):
+            if hasattr(state_obj, method_name):
+                try:
+                    res = await _call_maybe_async(getattr(state_obj, method_name), cookies_dict)
+                    if res is not None and not isinstance(res, bool):
+                        state_obj = res
+                except Exception:
+                    pass
+
+        if hasattr(state_obj, "login"):
+            for args in [(sess, jar), (jar, sess), (sess,), ()]:
+                try:
+                    res = await _call_maybe_async(state_obj.login, *args)
+                    if res is not None and not isinstance(res, bool):
+                        return res
+                    return state_obj
+                except TypeError:
+                    continue
+                except Exception as e:
+                    raise e
+
+        return state_obj
+
     async def _main(self):
         if not FBCHAT_AVAILABLE:
             self.log("❌ fbchat-muqit install nahi hai")
@@ -436,64 +466,64 @@ class BotInstance:
                 self.log(f"❌ Session write fail ({label}): {e}")
                 continue
 
-            # Method 1: Client.startSession(list)
+            # Method A: Client.startSession(list)
             if not login_ok and hasattr(Client, "startSession"):
                 try:
-                    self.log("🔑 Method 1: Client.startSession(list)...")
-                    c1 = await _call_maybe_async(Client.startSession, cookie_file_list)
-                    if await self._check_client_logged_in(c1):
-                        self.client = c1
+                    self.log("🔑 Method A: Client.startSession(list)...")
+                    c = await _call_maybe_async(Client.startSession, cookie_file_list)
+                    if await self._check_client_logged_in(c):
+                        self.client = c
                         login_ok = True
                 except Exception as e:
                     last_err = e
-                    self.log(f"Method 1 fail: {e}")
+                    self.log(f"Method A fail: {e}")
 
-            # Method 2: Client(cookies_file_path=list)
+            # Method B: Client(cookies_file_path=list)
             if not login_ok:
                 try:
-                    self.log("🔑 Method 2: Client(cookies_file_path=list)...")
-                    c2 = Client(cookies_file_path=cookie_file_list)
-                    if inspect.isawaitable(c2):
-                        c2 = await c2
-                    if await self._check_client_logged_in(c2):
-                        self.client = c2
+                    self.log("🔑 Method B: Client(cookies_file_path=list)...")
+                    c = Client(cookies_file_path=cookie_file_list)
+                    if inspect.isawaitable(c):
+                        c = await c
+                    if await self._check_client_logged_in(c):
+                        self.client = c
                         login_ok = True
                 except Exception as e:
                     last_err = e
-                    self.log(f"Method 2 fail: {e}")
+                    self.log(f"Method B fail: {e}")
 
-            # Method 3: State.from_json_cookies(list) + login(session, jar)
+            # Method C: Client.startSession(wrapped)
+            if not login_ok and hasattr(Client, "startSession"):
+                try:
+                    self.log("🔑 Method C: Client.startSession(wrapped)...")
+                    c = await _call_maybe_async(Client.startSession, cookie_file_wrapped)
+                    if await self._check_client_logged_in(c):
+                        self.client = c
+                        login_ok = True
+                except Exception as e:
+                    last_err = e
+                    self.log(f"Method C fail: {e}")
+
+            # Method D: State.from_json_cookies(list) + _try_state_login
             if not login_ok:
                 try:
-                    self.log("🔑 Method 3: State.from_json_cookies(list) + login(session, jar)...")
+                    self.log("🔑 Method D: State.from_json_cookies(list)...")
                     from fbchat_muqit import State
-                    state_obj = State.from_json_cookies(cookie_file_list)
-                    if inspect.isawaitable(state_obj):
-                        state_obj = await state_obj
-                    if hasattr(state_obj, "login"):
-                        sess = await self._get_or_create_session()
-                        jar = build_cookie_jar(cookies)
-                        await _call_maybe_async(state_obj.login, sess, jar)
+                    st = State.from_json_cookies(cookie_file_list)
+                    if inspect.isawaitable(st):
+                        st = await st
+                    try:
+                        st = await self._try_state_login(st, cookies)
+                    except Exception as st_err:
+                        self.log(f"State login warning: {st_err}")
                     if hasattr(Client, "startSession"):
-                        c3 = await _call_maybe_async(Client.startSession, cookie_file_list)
-                        if await self._check_client_logged_in(c3):
-                            self.client = c3
+                        c = await _call_maybe_async(Client.startSession, cookie_file_list)
+                        if await self._check_client_logged_in(c):
+                            self.client = c
                             login_ok = True
                 except Exception as e:
                     last_err = e
-                    self.log(f"Method 3 fail: {e}")
-
-            # Method 4: Client.startSession(wrapped) fallback
-            if not login_ok and hasattr(Client, "startSession"):
-                try:
-                    self.log("🔑 Method 4: Client.startSession(wrapped)...")
-                    c4 = await _call_maybe_async(Client.startSession, cookie_file_wrapped)
-                    if await self._check_client_logged_in(c4):
-                        self.client = c4
-                        login_ok = True
-                except Exception as e:
-                    last_err = e
-                    self.log(f"Method 4 fail: {e}")
+                    self.log(f"Method D fail: {e}")
 
             if login_ok:
                 uid = getattr(self.client, "uid", None) or cookies.get("c_user") or "?"
@@ -506,7 +536,7 @@ class BotInstance:
         if not login_ok:
             self.log(f"❌ Sab login methods fail. Last: {last_err}")
             if "async_get_token" in str(last_err or ""):
-                self.log("❌ Facebook token (`async_get_token`) nahi mila — account checkpoint/logout ya session expire ho sakta hai")
+                self.log("⚠️ Tip: 'async_get_token' nahi mil raha — account checkpoint/logout ya session expire ho sakta hai.")
             self.log("❌ APPSTATE / COOKIES EXPIRE HO GAYI — fresh appstate/cookies export karo")
             self.status = "error"
             return
