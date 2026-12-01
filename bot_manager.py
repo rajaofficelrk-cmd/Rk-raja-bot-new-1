@@ -9,6 +9,7 @@ import inspect
 import importlib.util
 import threading
 import traceback
+from urllib.parse import unquote
 from http.cookiejar import CookieJar, Cookie
 from werkzeug.utils import secure_filename
 
@@ -277,7 +278,7 @@ class CookieFallbackClient:
                 continue
         return None
 
-    async def fetchThreadList(self, limit=30):
+    async def fetchThreadList(self, limit=50):
         threads = []
         seen = set()
         if not self.session or self.session.closed:
@@ -289,31 +290,40 @@ class CookieFallbackClient:
         }
         patterns = [
             r'href="[^"]*(?:tid=|/messages/(?:read|thread)/|/(?:t|messages)/)([^"&?/\\]+)',
+            r'/(?:t|messages/thread)/([^"&?/\\?#]+)',
+            r'tid=(cid\.[^"&\\]+|\d+)',
             r'"thread_fbid"\s*:\s*"?(\d+)"?',
             r'"thread_id"\s*:\s*"?([^",}\s]+)"?',
             r'"tid"\s*:\s*"?(cid\.g\.[^",}\s]+|\d+)"?',
         ]
-        for url in (
+        urls = (
             "https://mbasic.facebook.com/messages/",
             "https://mbasic.facebook.com/messages/?folder=inbox",
+            "https://mbasic.facebook.com/messages/?more",
             "https://m.facebook.com/messages/",
             "https://www.facebook.com/messages/",
-        ):
+            "https://www.facebook.com/messages/t/",
+        )
+        for url in urls:
             try:
                 async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
-                    html = await resp.text(errors="ignore")
+                    html = unquote(await resp.text(errors="ignore"))
                     for pat in patterns:
                         for m in re.finditer(pat, html):
-                            raw_id = re.sub(r"^(?:cid\.g\.|cid\.c\.)", "", m.group(1).strip())
-                            if not raw_id or raw_id in seen or raw_id == self.uid:
+                            raw_token = m.group(1).strip()
+                            is_explicit_group = ("cid.g." in raw_token) or ("g." in raw_token and raw_token.startswith("cid."))
+                            clean_id = re.sub(r"^(?:cid\.g\.|cid\.c\.)", "", raw_token).strip()
+                            if not clean_id or clean_id in seen or clean_id == self.uid:
                                 continue
-                            if not raw_id.isdigit() and "g." not in m.group(1):
+                            if clean_id.lower() in {"inbox", "t", "read", "thread", "new", "archived", "requests", "spam"}:
                                 continue
-                            seen.add(raw_id)
+                            if not clean_id.isdigit() and not is_explicit_group:
+                                continue
+                            seen.add(clean_id)
                             threads.append(
                                 SimpleThread(
-                                    raw_id,
-                                    name=f"GC_{raw_id[-8:]}",
+                                    clean_id,
+                                    name=f"GC_{clean_id[-8:]}",
                                     is_group=True,
                                     uid=self.uid,
                                 )
@@ -761,26 +771,34 @@ class BotInstance:
             else:
                 await _call_maybe_async(self.client.sendMessage, text, thread_id)
 
+    def _manual_gc_ids(self):
+        raw_list = []
+        for key in ("gc_ids", "target_gcs", "thread_id", "gc_id", "group_id"):
+            val = self.s.get(key)
+            if isinstance(val, (list, tuple)):
+                raw_list.extend(str(x).strip() for x in val if str(x).strip())
+            elif isinstance(val, str) and val.strip():
+                raw_list.extend(p.strip() for p in re.split(r"[,;\s]+", val.strip()) if p.strip())
+        seen = []
+        for item in raw_list:
+            clean = re.sub(r"^(?:cid\.g\.|cid\.c\.)", "", item).strip()
+            if clean and clean not in seen:
+                seen.append(clean)
+        return seen
+
     async def _broadcast_live(self):
         await asyncio.sleep(2)
         sent_threads = set()
         alerted_gcs = []
         bot_uid = str(getattr(self.client, "uid", None) or self.s.get("uid") or "")
 
-        target_gc = (
-            self.s.get("thread_id")
-            or self.s.get("gc_id")
-            or self.s.get("group_id")
-        )
-        if target_gc:
-            try:
-                await self._send_messenger_text(str(target_gc), LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
-                sent_threads.add(str(target_gc))
-                item = {"id": str(target_gc), "name": f"GC_{str(target_gc)[-8:]}", "uid": bot_uid}
-                alerted_gcs.append(item)
-                self.log(f"📣 Live alert sent → GC: {item['id']} | UID: {bot_uid}")
-            except Exception as e:
-                self.log(f"live gc msg fail ({target_gc}): {e}")
+        found_gcs = []
+        seen_ids = set()
+
+        for g_id in self._manual_gc_ids():
+            if g_id not in seen_ids:
+                seen_ids.add(g_id)
+                found_gcs.append({"id": g_id, "name": f"GC_{g_id[-8:]}", "uid": bot_uid})
 
         try:
             threads = await _call_maybe_async(self.client.fetchThreadList, limit=50)
@@ -788,15 +806,15 @@ class BotInstance:
             self.log(f"live: fetch fail: {e}")
             threads = []
 
-        found_gcs = []
         for t in threads or []:
             t_id = str(getattr(t, "id", "") or "")
-            if not t_id:
+            if not t_id or t_id in seen_ids:
                 continue
             t_name = str(getattr(t, "name", "") or f"GC_{t_id[-8:]}")
             t_uid = str(getattr(t, "uid", None) or bot_uid)
             is_grp = (getattr(t, "type", None) == ThreadType.GROUP) or bool(getattr(t, "is_group", False))
             if is_grp:
+                seen_ids.add(t_id)
                 found_gcs.append({"id": t_id, "name": t_name, "uid": t_uid})
 
         with self._lock:
