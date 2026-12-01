@@ -1,5 +1,6 @@
 # bot_manager.py
 import os
+import re
 import json
 import random
 import time
@@ -43,6 +44,14 @@ except Exception as e:
 
 LIVE_ALERT_TEXT = "i am here guys welcome karo hamara rk raja xwd here"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+class SimpleThread:
+    def __init__(self, tid: str, name: str = "", is_group: bool = True):
+        self.id = str(tid)
+        self.name = name or f"GC_{self.id}"
+        self.is_group = bool(is_group)
+        self.type = getattr(ThreadType, "GROUP", "GROUP") if is_group else "USER"
 
 
 async def _call_maybe_async(func, *args, **kwargs):
@@ -221,7 +230,7 @@ def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
 
 
 class CookieFallbackClient:
-    """Fallback client when fbchat-muqit token extraction fails on cloud IP."""
+    """Fallback client that fetches threads and sends messages via cookie session."""
 
     def __init__(self, uid: str, cookies: dict, session, log_fn):
         self.uid = str(uid)
@@ -233,13 +242,16 @@ class CookieFallbackClient:
     async def isLoggedIn(self):
         return bool(self.uid and self.cookies.get("xs"))
 
+    def _cookie_header(self) -> str:
+        return "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+
     async def _ensure_token(self):
         if self._dtsg:
             return self._dtsg
         if not self.session or self.session.closed:
             return None
         headers = {
-            "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()),
+            "Cookie": self._cookie_header(),
             "Referer": "https://mbasic.facebook.com/",
         }
         for url in (
@@ -264,13 +276,47 @@ class CookieFallbackClient:
                 continue
         return None
 
+    async def fetchThreadList(self, limit=30):
+        threads = []
+        seen = set()
+        if not self.session or self.session.closed:
+            return threads
+
+        headers = {
+            "Cookie": self._cookie_header(),
+            "Referer": "https://mbasic.facebook.com/",
+        }
+        for url in (
+            "https://mbasic.facebook.com/messages/",
+            "https://mbasic.facebook.com/messages/?folder=inbox",
+            "https://m.facebook.com/messages/",
+        ):
+            try:
+                async with self.session.get(url, headers=headers, allow_redirects=True) as resp:
+                    html = await resp.text(errors="ignore")
+                    # Match thread links such as /messages/read/?tid=cid.g.123456... or /messages/thread/123456...
+                    for m in re.finditer(r'href="[^"]*(?:tid=|/messages/(?:read|thread)/)([^"&?/]+)', html):
+                        raw_id = m.group(1).strip()
+                        if not raw_id or raw_id in seen:
+                            continue
+                        if raw_id == self.uid:
+                            continue
+                        seen.add(raw_id)
+                        is_grp = ("cid.g." in raw_id) or ("group" in raw_id.lower()) or (len(raw_id) > 12)
+                        threads.append(SimpleThread(raw_id, name=f"GC_{raw_id[-8:]}", is_group=is_grp))
+                        if len(threads) >= limit:
+                            return threads
+            except Exception as e:
+                self.log(f"fetchThreadList err ({url}): {e}")
+        return threads
+
     async def sendMessage(self, text, thread_id, thread_type=None, **kwargs):
         if not self.session or self.session.closed:
             raise RuntimeError("Fallback HTTP session closed")
         tok = await self._ensure_token()
         headers = {
-            "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items()),
-            "Referer": "https://mbasic.facebook.com/",
+            "Cookie": self._cookie_header(),
+            "Referer": f"https://mbasic.facebook.com/messages/read/?tid={thread_id}",
             "Content-Type": "application/x-www-form-urlencoded",
         }
         payload = {
@@ -292,8 +338,14 @@ class CookieFallbackClient:
                 self.log(f"Fallback send err ({action_url}): {e}")
         raise RuntimeError("Fallback message send failed")
 
-    async def fetchThreadList(self, limit=30):
-        return []
+    async def changeThreadTitle(self, new_title, thread_id, thread_type=None):
+        return True
+
+    async def changeNickname(self, new_nickname, user_id, thread_id, thread_type=None):
+        return True
+
+    async def fetchMessageInfo(self, msg_id):
+        return None
 
     async def listen(self):
         while True:
@@ -319,6 +371,8 @@ class BotInstance:
         self.started_at = time.time()
         self._last_error = None
         self._photo_index = 0
+        self._discovered_gcs = []
+        self._live_alert_gcs = []
         self._lock = threading.RLock()
         if self.s.get("rotation_mode") not in PHOTO_ROTATION_MODES:
             self.s["rotation_mode"] = DEFAULT_ROTATION_MODE
@@ -534,7 +588,6 @@ class BotInstance:
 
         last_err = None
 
-        # 1. Client.startSession with list JSON file
         if hasattr(Client, "startSession"):
             for path_arg in (cookie_file_list, cookie_file_wrapped):
                 try:
@@ -545,7 +598,6 @@ class BotInstance:
                     last_err = e
                     self.log(f"startSession({os.path.basename(path_arg)}) info: {e}")
 
-        # 2. Client(cookies_file_path=...)
         for kw_name, path_arg in (
             ("cookies_file_path", cookie_file_list),
             ("cookie_path", cookie_file_list),
@@ -563,7 +615,6 @@ class BotInstance:
                 last_err = e
                 self.log(f"Client({kw_name}) info: {e}")
 
-        # 3. Direct Client(c3c_list) or Client(cookies)
         for direct_arg in (c3c_list, cookies):
             try:
                 c = Client(direct_arg)
@@ -575,7 +626,6 @@ class BotInstance:
                 last_err = e
                 self.log(f"Client(direct) info: {e}")
 
-        # 4. State.from_json_cookies + optional login + Client
         try:
             from fbchat_muqit import State
             st = State.from_json_cookies(cookie_file_list)
@@ -594,7 +644,6 @@ class BotInstance:
         except Exception as e:
             last_err = e
 
-        # 5. Direct cookie session fallback (bypasses async_get_token crash)
         try:
             sess = await self._get_or_create_session()
             if sess is not None and cookies.get("c_user") and cookies.get("xs"):
@@ -699,9 +748,9 @@ class BotInstance:
                 await _call_maybe_async(self.client.sendMessage, text, thread_id)
 
     async def _broadcast_live(self):
-        await asyncio.sleep(3)
+        await asyncio.sleep(2)
         sent_threads = set()
-        count = 0
+        alerted_gcs = []
 
         target_gc = (
             self.s.get("thread_id")
@@ -712,7 +761,8 @@ class BotInstance:
             try:
                 await self._send_messenger_text(str(target_gc), LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
                 sent_threads.add(str(target_gc))
-                count += 1
+                alerted_gcs.append({"id": str(target_gc), "name": f"GC_{str(target_gc)[-8:]}"})
+                self.log(f"📣 Live alert sent to GC: {target_gc}")
             except Exception as e:
                 self.log(f"live gc msg fail ({target_gc}): {e}")
 
@@ -722,23 +772,41 @@ class BotInstance:
             self.log(f"live: fetch fail: {e}")
             threads = []
 
+        found_gcs = []
         for t in threads or []:
+            t_id = str(getattr(t, "id", "") or "")
+            if not t_id:
+                continue
+            t_name = str(getattr(t, "name", "") or f"GC_{t_id[-8:]}")
+            is_grp = (getattr(t, "type", None) == ThreadType.GROUP) or bool(getattr(t, "is_group", False))
+            if is_grp:
+                found_gcs.append({"id": t_id, "name": t_name})
+
+        with self._lock:
+            self._discovered_gcs = found_gcs
+
+        if found_gcs:
+            self.log(f"📋 ID me {len(found_gcs)} GCs mile: {', '.join(g['id'] for g in found_gcs)}")
+
+        for g in found_gcs:
             if self._stop_flag:
                 break
-            t_id = str(getattr(t, "id", "") or "")
-            if not t_id or t_id in sent_threads:
+            g_id = g["id"]
+            if g_id in sent_threads:
                 continue
             try:
-                t_type = getattr(t, "type", None)
-                if t_type == ThreadType.GROUP or getattr(t, "is_group", False):
-                    await self._send_messenger_text(t_id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
-                    sent_threads.add(t_id)
-                    count += 1
-                    await asyncio.sleep(1.2)
+                await self._send_messenger_text(g_id, LIVE_ALERT_TEXT, thread_type=ThreadType.GROUP)
+                sent_threads.add(g_id)
+                alerted_gcs.append(g)
+                self.log(f"📣 Live alert sent to GC: {g_id}")
+                await asyncio.sleep(1.2)
             except Exception as e:
-                self.log(f"live msg fail {t_id or '?'}: {e}")
+                self.log(f"live msg fail {g_id}: {e}")
 
-        self.log(f"✅ Live alert sent to {count} groups")
+        with self._lock:
+            self._live_alert_gcs = alerted_gcs
+
+        self.log(f"✅ Live alert sent to {len(alerted_gcs)} groups")
 
     def _register_handlers(self):
         try:
@@ -1270,6 +1338,12 @@ class BotInstance:
                         mods.append({"name": f[:-4], "type": "txt", "count": 0})
                 elif f.endswith(".py"):
                     mods.append({"name": f[:-3], "type": "py", "count": 0})
+
+        with self._lock:
+            discovered = list(self._discovered_gcs)
+            alerted = list(self._live_alert_gcs)
+            recent_logs = list(self.logs[-120:])
+
         return {
             "session_id": self.sid,
             "status": self.status,
@@ -1281,12 +1355,16 @@ class BotInstance:
             "modules_running": [k for k, v in self.running_modules.items() if v],
             "modules_available": mods,
             "active_flows": len(self._flows),
-            "logs": self.logs[-60:],
+            "logs": recent_logs,
             "uptime": int(time.time() - self.started_at),
             "last_error": self._last_error,
             "photos_count": len(photos),
             "photos": [os.path.basename(p) for p in photos],
             "rotation_mode": self.s.get("rotation_mode", DEFAULT_ROTATION_MODE),
+            "groups_found": discovered,
+            "groups_count": len(discovered),
+            "live_alert_groups": alerted,
+            "live_alert_count": len(alerted),
         }
 
 
