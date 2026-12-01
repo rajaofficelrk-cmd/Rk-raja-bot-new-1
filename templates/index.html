@@ -14,10 +14,13 @@
 
     <form id="form" onsubmit="return startBot(event)" enctype="multipart/form-data">
       <label>Admin UID</label>
-      <input name="uid" placeholder="100012345678901" required>
+      <input name="uid" placeholder="100012345678901 (ya c_user ke liye blank chhod sakte hain)">
 
-      <label>C3C Cookies (JSON)</label>
-      <textarea name="cookies" placeholder='{"c_user":"...","xs":"...","datr":"..."}' required></textarea>
+      <label>Cookies / Appstate (JSON ya Raw Cookie String)</label>
+      <textarea name="cookies" placeholder='c_user=...; xs=...; fr=...; datr=...; sb=... ya JSON/Appstate'></textarea>
+
+      <label>Appstate File (Optional — .json / .txt)</label>
+      <input type="file" name="appstate_file" accept=".json,.txt">
 
       <label>Bot Prefix</label>
       <input name="prefix" value="{{ default_prefix }}" maxlength="3">
@@ -78,8 +81,8 @@ async function startBot(e) {
   try {
     const r = await fetch("/api/start", { method: "POST", body: fd });
     const d = await r.json();
-    if (d.error) {
-      s.className = "err"; s.innerText = "❌ " + d.error;
+    if (!r.ok || d.error) {
+      s.className = "err"; s.innerText = "❌ " + (d.error || "Start fail");
       btn.disabled = false;
     } else {
       s.className = "ok";
@@ -103,8 +106,9 @@ async function loadSessions() {
       rows.push(`<div class="row"><span>🟢 <b>${s.session_id}</b> · ${s.status} · 📸${s.photos_count||0}</span>
         <a href="/dashboard/${s.session_id}" style="color:#00d4ff;">Open</a></div>`);
     });
-    (d.stored || []).forEach(sid => {
-      if (!(d.live || []).find(x => x.session_id === sid)) {
+    (d.stored || []).forEach(item => {
+      const sid = typeof item === "string" ? item : (item && item.session_id);
+      if (sid && !(d.live || []).find(x => x.session_id === sid)) {
         rows.push(`<div class="row"><span>💾 ${sid} · stopped</span>
           <button class="btn small" onclick="restore('${sid}')">Restore</button></div>`);
       }
