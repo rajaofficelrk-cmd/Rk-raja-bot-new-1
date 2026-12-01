@@ -47,14 +47,9 @@ async def _call_maybe_async(func, *args, **kwargs):
 
 
 def parse_raw_cookie_string(raw_cookie: str) -> dict:
-    """
-    Parses semicolon-separated raw cookie strings like:
-    'vpd=...; xs=...; fr=...; c_user=...; datr=...; sb=...'
-    """
     parsed = {}
     if not raw_cookie or not isinstance(raw_cookie, str):
         return parsed
-
     for part in raw_cookie.strip().split(";"):
         chunk = part.strip()
         if not chunk or "=" not in chunk:
@@ -68,9 +63,6 @@ def parse_raw_cookie_string(raw_cookie: str) -> dict:
 
 
 def _extract_dict_from_appstate_obj(obj) -> dict:
-    """
-    Extracts {name: value} cookie dict from appstate / c3c / list / dict structures.
-    """
     out = {}
     if isinstance(obj, str):
         stripped = obj.strip()
@@ -82,24 +74,27 @@ def _extract_dict_from_appstate_obj(obj) -> dict:
             return parse_raw_cookie_string(stripped)
 
     if isinstance(obj, dict):
-        if "cookies" in obj and isinstance(obj["cookies"], (list, dict, str)):
-            out.update(_extract_dict_from_appstate_obj(obj["cookies"]))
-        if "appstate" in obj and isinstance(obj["appstate"], (list, dict, str)):
-            out.update(_extract_dict_from_appstate_obj(obj["appstate"]))
-        if "cookie_string" in obj and isinstance(obj["cookie_string"], str):
+        for w in ("cookies", "appstate", "data"):
+            if w in obj and isinstance(obj[w], (list, dict, str)):
+                out.update(_extract_dict_from_appstate_obj(obj[w]))
+        if isinstance(obj.get("cookie_string"), str):
             out.update(parse_raw_cookie_string(obj["cookie_string"]))
         for k, v in obj.items():
-            if k in ("cookies", "appstate", "cookie_string"):
+            if k in ("cookies", "appstate", "data", "cookie_string"):
                 continue
-            if isinstance(v, (str, int, float)):
-                out[str(k)] = str(v)
+            if isinstance(v, dict):
+                vv = v.get("value") if v.get("value") is not None else v.get("val")
+                if vv is not None:
+                    out[str(k).strip()] = str(vv).strip()
+            elif isinstance(v, (str, int, float)):
+                out[str(k).strip()] = str(v).strip()
     elif isinstance(obj, list):
         for item in obj:
             if isinstance(item, dict):
-                name = item.get("name") or item.get("key")
-                val = item.get("value")
+                name = item.get("name") or item.get("key") or item.get("Name") or item.get("Key")
+                val = item.get("value") if item.get("value") is not None else (item.get("Value") if item.get("Value") is not None else item.get("val"))
                 if name and val is not None:
-                    out.setdefault(str(name), str(val))
+                    out.setdefault(str(name).strip(), str(val).strip())
             elif isinstance(item, str):
                 out.update(parse_raw_cookie_string(item))
 
@@ -107,12 +102,7 @@ def _extract_dict_from_appstate_obj(obj) -> dict:
 
 
 def extract_all_cookies(raw_input) -> dict:
-    """
-    Combines normalize_cookies() and appstate/raw string parsing so all cookie keys
-    (c_user, xs, fr, datr, sb, pas, vpd, wd, locale, etc.) are preserved.
-    """
     merged = {}
-
     try:
         norm = normalize_cookies(raw_input)
         if isinstance(norm, dict):
@@ -124,51 +114,57 @@ def extract_all_cookies(raw_input) -> dict:
     for k, v in extra.items():
         merged.setdefault(k, v)
 
-    if "c_user" not in merged or "xs" not in merged:
+    lower_map = {str(k).lower(): str(v) for k, v in merged.items()}
+    if "c_user" not in lower_map or "xs" not in lower_map:
         return {}
+    merged.setdefault("c_user", lower_map["c_user"])
+    merged.setdefault("xs", lower_map["xs"])
     return merged
 
 
 def build_c3c_entries(cookies_dict: dict) -> list:
-    """
-    Converts ALL cookies in cookies_dict into c3c / fbchat-compatible list entries.
-    """
     entries = []
-    seen_names = set()
+    seen = set()
 
     try:
         base_list = cookies_to_c3c_list(cookies_dict)
         if isinstance(base_list, list):
             for item in base_list:
                 if isinstance(item, dict) and item.get("name"):
-                    entries.append(item)
-                    seen_names.add(str(item["name"]))
+                    k = str(item["name"])
+                    entry = dict(item)
+                    entry.setdefault("key", k)
+                    entry.setdefault("domain", ".facebook.com")
+                    entry.setdefault("path", "/")
+                    entry.setdefault("hostOnly", False)
+                    entry.setdefault("httpOnly", k.lower() in {"xs", "c_user", "fr", "datr", "sb"})
+                    entry.setdefault("secure", True)
+                    entry.setdefault("sameSite", "no_restriction")
+                    entries.append(entry)
+                    seen.add(k)
     except Exception:
         pass
 
     for k, v in (cookies_dict or {}).items():
-        if str(k) not in seen_names:
-            entries.append({
-                "key": str(k),
-                "name": str(k),
-                "value": str(v),
-                "domain": ".facebook.com",
-                "path": "/",
-                "hostOnly": False,
-                "httpOnly": str(k) in {"xs", "c_user", "fr", "datr", "sb"},
-                "secure": True,
-                "sameSite": "no_restriction",
-            })
-            seen_names.add(str(k))
-
+        key = str(k)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append({
+            "key": key,
+            "name": key,
+            "value": str(v),
+            "domain": ".facebook.com",
+            "path": "/",
+            "hostOnly": False,
+            "httpOnly": key.lower() in {"xs", "c_user", "fr", "datr", "sb"},
+            "secure": True,
+            "sameSite": "no_restriction",
+        })
     return entries
 
 
 def save_uploaded_module(uploaded_file, target_dir=MODULES_DIR):
-    """
-    Saves an uploaded .txt or .py module file using its own filename
-    (no custom name input required). Returns (ok, message_or_path).
-    """
     if not uploaded_file or not getattr(uploaded_file, "filename", None):
         return False, "Koi file select nahi ki gayi"
 
@@ -208,7 +204,6 @@ class BotInstance:
         if self.s.get("rotation_mode") not in PHOTO_ROTATION_MODES:
             self.s["rotation_mode"] = DEFAULT_ROTATION_MODE
 
-    # ---------------- Logging ----------------
     def log(self, msg):
         line = {"t": now_hms(), "msg": str(msg)}
         with self._lock:
@@ -220,7 +215,6 @@ class BotInstance:
         except Exception:
             pass
 
-    # ---------------- Photos ----------------
     def _photos(self):
         with self._lock:
             return [p for p in (self.s.get("photos") or []) if p and os.path.exists(p)]
@@ -259,7 +253,6 @@ class BotInstance:
             return True
         return False
 
-    # ---------------- Lifecycle ----------------
     def start(self):
         self._stop_flag = False
         self.thread = threading.Thread(target=self._thread_main, daemon=True, name=f"bot-{self.sid}")
@@ -298,11 +291,6 @@ class BotInstance:
         return bool(uid)
 
     def _collect_cookie_candidates(self):
-        """
-        Collects appstate (from settings or appstate.json) FIRST, followed by
-        primary cookies and any additional cookie/appstate files so all working
-        sessions get tried automatically.
-        """
         candidates = []
         seen_sigs = set()
 
@@ -351,9 +339,6 @@ class BotInstance:
 
         return candidates
 
-    # ================================================================
-    # MAIN LOGIN — APPSTATE + ALL COOKIES + SAFE COROUTINE HANDLING
-    # ================================================================
     async def _main(self):
         if not FBCHAT_AVAILABLE:
             self.log("❌ fbchat-muqit install nahi hai")
@@ -374,19 +359,18 @@ class BotInstance:
             if self._stop_flag:
                 return
 
-            keys_preview = ", ".join(sorted(cookies.keys()))
-            self.log(f"🔑 Trying [{label}] ({len(cookies)} entries: {keys_preview}) · c_user={cookies.get('c_user')}")
+            self.log(f"🔑 Trying [{label}] ({len(cookies)} cookies) · c_user={cookies.get('c_user')}")
 
-            cookie_file_wrapped = os.path.join(SESSIONS_DIR, f"{self.sid}_wrapped.json")
             cookie_file_list = os.path.join(SESSIONS_DIR, f"{self.sid}_list.json")
+            cookie_file_wrapped = os.path.join(SESSIONS_DIR, f"{self.sid}_wrapped.json")
             cookie_file_flat = os.path.join(SESSIONS_DIR, f"{self.sid}_flat.json")
 
             try:
                 c3c_list = build_c3c_entries(cookies)
-                with open(cookie_file_wrapped, "w", encoding="utf-8") as f:
-                    json.dump({"cookies": c3c_list}, f, indent=2)
                 with open(cookie_file_list, "w", encoding="utf-8") as f:
                     json.dump(c3c_list, f, indent=2)
+                with open(cookie_file_wrapped, "w", encoding="utf-8") as f:
+                    json.dump({"cookies": c3c_list}, f, indent=2)
                 with open(cookie_file_flat, "w", encoding="utf-8") as f:
                     json.dump(cookies, f, indent=2)
             except Exception as e:
@@ -394,10 +378,17 @@ class BotInstance:
                 self.log(f"❌ Session write fail ({label}): {e}")
                 continue
 
+            # Method 1: State.from_json_cookies(list) -> login -> Client(state=...)
             if not login_ok:
                 try:
-                    self.log("🔑 Method 1: Client(cookies_file_path=wrapped)...")
-                    c1 = Client(cookies_file_path=cookie_file_wrapped)
+                    self.log("🔑 Method 1: State.from_json_cookies(list)...")
+                    from fbchat_muqit import State
+                    state_obj = State.from_json_cookies(cookie_file_list)
+                    if inspect.isawaitable(state_obj):
+                        state_obj = await state_obj
+                    if hasattr(state_obj, "login"):
+                        await _call_maybe_async(state_obj.login)
+                    c1 = Client(state=state_obj)
                     if inspect.isawaitable(c1):
                         c1 = await c1
                     if await self._check_client_logged_in(c1):
@@ -407,10 +398,11 @@ class BotInstance:
                     last_err = e
                     self.log(f"Method 1 fail: {e}")
 
+            # Method 2: Client.startSession(list)
             if not login_ok and hasattr(Client, "startSession"):
                 try:
-                    self.log("🔑 Method 2: Client.startSession(wrapped)...")
-                    c2 = await _call_maybe_async(Client.startSession, cookie_file_wrapped)
+                    self.log("🔑 Method 2: Client.startSession(list)...")
+                    c2 = await _call_maybe_async(Client.startSession, cookie_file_list)
                     if await self._check_client_logged_in(c2):
                         self.client = c2
                         login_ok = True
@@ -418,10 +410,13 @@ class BotInstance:
                     last_err = e
                     self.log(f"Method 2 fail: {e}")
 
-            if not login_ok and hasattr(Client, "startSession"):
+            # Method 3: Client(cookies_file_path=list)
+            if not login_ok:
                 try:
-                    self.log("🔑 Method 3: Client.startSession(list)...")
-                    c3 = await _call_maybe_async(Client.startSession, cookie_file_list)
+                    self.log("🔑 Method 3: Client(cookies_file_path=list)...")
+                    c3 = Client(cookies_file_path=cookie_file_list)
+                    if inspect.isawaitable(c3):
+                        c3 = await c3
                     if await self._check_client_logged_in(c3):
                         self.client = c3
                         login_ok = True
@@ -429,18 +424,11 @@ class BotInstance:
                     last_err = e
                     self.log(f"Method 3 fail: {e}")
 
-            if not login_ok:
+            # Method 4: Client.startSession(wrapped) fallback
+            if not login_ok and hasattr(Client, "startSession"):
                 try:
-                    self.log("🔑 Method 4: State.from_json_cookies...")
-                    from fbchat_muqit import State
-                    state_obj = State.from_json_cookies(cookie_file_wrapped)
-                    if inspect.isawaitable(state_obj):
-                        state_obj = await state_obj
-                    if hasattr(state_obj, "login"):
-                        await _call_maybe_async(state_obj.login)
-                    c4 = Client(state=state_obj)
-                    if inspect.isawaitable(c4):
-                        c4 = await c4
+                    self.log("🔑 Method 4: Client.startSession(wrapped)...")
+                    c4 = await _call_maybe_async(Client.startSession, cookie_file_wrapped)
                     if await self._check_client_logged_in(c4):
                         self.client = c4
                         login_ok = True
@@ -473,13 +461,11 @@ class BotInstance:
             self.log(f"❌ Loop crash: {e}")
             self.status = "error"
 
-    # ---------------- Messenger Send Helper ----------------
     async def _send_messenger_text(self, thread_id, text, thread_type=None, reply_to_id=None):
         if not thread_id or not self.client:
             return
         t_type = thread_type or (getattr(ThreadType, "GROUP", None) if ThreadType else None)
 
-        # Try with thread_type + reply_to_id if supported
         sig_params = set()
         try:
             sig_params = set(inspect.signature(self.client.sendMessage).parameters.keys())
@@ -501,13 +487,11 @@ class BotInstance:
             else:
                 await _call_maybe_async(self.client.sendMessage, text, thread_id, **kwargs)
         except TypeError:
-            # Fallback signature
             if t_type is not None:
                 await _call_maybe_async(self.client.sendMessage, text, thread_id, t_type)
             else:
                 await _call_maybe_async(self.client.sendMessage, text, thread_id)
 
-    # ---------------- Broadcast Live ----------------
     async def _broadcast_live(self):
         await asyncio.sleep(3)
         try:
@@ -529,7 +513,6 @@ class BotInstance:
                 self.log(f"live msg fail {getattr(t, 'id', '?')}: {e}")
         self.log(f"✅ Live alert sent to {count} groups")
 
-    # ---------------- Handlers ----------------
     def _register_handlers(self):
         try:
             client = self.client
@@ -669,7 +652,6 @@ class BotInstance:
                     self.log(f"cmd fail: {e}")
             await asyncio.sleep(0.4)
 
-    # ---------------- Alert ----------------
     async def _send_alert(self, thread_id, extra="", thread_type=None):
         if not thread_id:
             return
@@ -693,7 +675,6 @@ class BotInstance:
         except Exception as e:
             self.log(f"alert fail: {e}")
 
-    # ---------------- NP Flow (No custom name step required) ----------------
     async def _start_np_flow(self, thread_id, thread_type=None, reply_to_id=None):
         if not thread_id:
             return
@@ -888,7 +869,6 @@ class BotInstance:
         except Exception as e:
             await self._reply(thread_id, f"❌ {e}", thread_type, reply_to_id)
 
-    # ---------------- Commands ----------------
     async def _handle_command(self, raw, thread_id=None, reply_to_id=None, thread_type=None):
         raw = (raw or "").strip()
         if not raw:
