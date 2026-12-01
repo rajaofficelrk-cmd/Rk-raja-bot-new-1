@@ -1,200 +1,437 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Dashboard — RK RAJA XWD</title>
+<title>RK RAJA XWD — Live Command Deck</title>
 <link rel="stylesheet" href="/static/style.css">
+<style>
+  :root {
+    --bg-void: #050508;
+    --bg-panel: rgba(14, 14, 22, 0.92);
+    --bg-elevated: #161624;
+    --neon-crimson: #ff1e42;
+    --neon-pink: #ff4d79;
+    --neon-cyan: #00e5ff;
+    --text-main: #f4f5fa;
+    --text-muted: #8b90a8;
+    --border-glow: rgba(255, 30, 66, 0.35);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    background:
+      radial-gradient(circle at 15% 10%, rgba(255, 30, 66, 0.16), transparent 42%),
+      radial-gradient(circle at 85% 15%, rgba(0, 229, 255, 0.08), transparent 38%),
+      var(--bg-void);
+    color: var(--text-main);
+    margin: 0;
+    padding: 16px;
+    min-height: 100vh;
+  }
+
+  .deck-wrap {
+    max-width: 760px;
+    margin: 0 auto;
+  }
+
+  .deck-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-glow);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65), 0 0 24px rgba(255, 30, 66, 0.14);
+    backdrop-filter: blur(10px);
+  }
+
+  .deck-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .deck-title {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.6px;
+    background: linear-gradient(90deg, #ff1e42, #ff6b8b, #00e5ff);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .sid-pill {
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: rgba(255, 30, 66, 0.14);
+    border: 1px solid rgba(255, 30, 66, 0.45);
+    color: #ff9cb0;
+    font-family: monospace;
+  }
+
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 16px;
+  }
+
+  @media (max-width: 540px) {
+    .stats-grid {
+      grid-template-columns: repeat(2, 1fr);
+    }
+  }
+
+  .stat-box {
+    background: var(--bg-elevated);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 12px;
+  }
+
+  .stat-label {
+    display: block;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+
+  .stat-val {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-main);
+    word-break: break-word;
+  }
+
+  .section-block {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .section-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 700;
+    color: #ff6b8b;
+    margin-bottom: 10px;
+  }
+
+  .upload-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+    background: var(--bg-elevated);
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px dashed rgba(255, 30, 66, 0.45);
+  }
+
+  .upload-bar input[type="file"] {
+    flex: 1;
+    min-width: 170px;
+    color: var(--text-main);
+    font-size: 12px;
+  }
+
+  #logs {
+    background: #07070b;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    padding: 12px;
+    max-height: 260px;
+    overflow-y: auto;
+    font-family: monospace;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  #logs .ok { color: #38ef7d; }
+  #logs .warn { color: #ffd166; }
+  #logs .err { color: #ff4d6d; }
+  #logs .t { color: #6c7293; margin-right: 6px; }
+
+  .mode-row button.active {
+    background: var(--neon-crimson);
+    color: #fff;
+    border-color: var(--neon-crimson);
+    box-shadow: 0 0 14px rgba(255, 30, 66, 0.45);
+  }
+</style>
 </head>
 <body>
-<div style="max-width:720px;margin:0 auto;">
-<div class="glass">
-<h1 class="gradient-title">👑 LIVE DASHBOARD 👑</h1>
-<p class="sub">Session: <span class="v">{{ session_id }}</span></p>
+<div class="deck-wrap">
+  <div class="deck-card">
+    <div class="deck-header">
+      <div>
+        <h1 class="deck-title">RK RAJA XWD · COMMAND DECK</h1>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:3px;">
+          Messenger Control · Appstate &amp; Cookies Engine
+        </div>
+      </div>
+      <span class="sid-pill">SID: {{ session_id }}</span>
+    </div>
 
-<div class="row"><span class="k">Status</span><span id="st" class="status-run">…</span></div>
-<div class="row"><span class="k">UID</span><span class="v" id="uid">-</span></div>
-<div class="row"><span class="k">Uptime</span><span class="v" id="up">0s</span></div>
-<div class="row"><span class="k">Title Locks</span><span class="v" id="locks">0</span></div>
-<div class="row"><span class="k">Nick Locks</span><span class="v" id="nicklocks">0</span></div>
-<div class="row"><span class="k">Modules Running</span><span class="v" id="mods">none</span></div>
+    <div class="stats-grid">
+      <div class="stat-box">
+        <span class="stat-label">Status</span>
+        <span id="st" class="stat-val status-run">LOADING</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Admin UID</span>
+        <span class="stat-val" id="uid">-</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Uptime</span>
+        <span class="stat-val" id="up">0s</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Title Locks</span>
+        <span class="stat-val" id="locks">0</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Nick Locks</span>
+        <span class="stat-val" id="nicklocks">0</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-label">Running Modules</span>
+        <span class="stat-val" id="mods">none</span>
+      </div>
+    </div>
 
-<!-- COMMAND -->
-<label style="margin-top:16px;">📟 Command</label>
-<div class="flex">
-<input id="cmdInput" placeholder="help / npstart / locktitle My Group / stopall">
-<button class="btn small" onclick="sendCmd()">Send</button>
-</div>
+    <!-- COMMAND -->
+    <div class="section-block">
+      <div class="section-title"><span>📟 Messenger / Bot Command</span></div>
+      <div class="flex">
+        <input id="cmdInput" placeholder="help / npstart / locktitle My Group / stopall">
+        <button class="btn small" onclick="sendCmd()">Send</button>
+      </div>
+    </div>
 
-<!-- TXT MODULES -->
-<label style="margin-top:20px;">📄 TXT Modules (custom np files)</label>
-<div id="txtList" style="margin-top:6px;font-size:12px;">
-<i style="color:#667;">Loading...</i>
-</div>
-<div class="flex" style="margin-top:10px;gap:6px;flex-wrap:wrap;">
-<input id="txtName" placeholder="name (e.g. np1)" style="flex:1;min-width:100px;">
-<input type="file" id="txtFile" accept=".txt" style="flex:2;min-width:120px;">
-<button class="btn small" onclick="uploadTxt()">⬆️ Upload</button>
-</div>
-<div style="font-size:11px;color:#667;margin-top:4px;">
-💡 Ek line = ek message. <code>#</code> se start = comment (skip)
-</div>
+    <!-- TXT MODULES (No custom file name field) -->
+    <div class="section-block">
+      <div class="section-title">
+        <span>📄 TXT Modules</span>
+        <span style="font-size:11px;color:var(--text-muted);font-weight:400;">File name = Module name</span>
+      </div>
+      <div id="txtList" style="margin-bottom:10px;font-size:12px;">
+        <i style="color:#667;">Loading...</i>
+      </div>
+      <div class="upload-bar">
+        <input type="file" id="txtFile" accept=".txt">
+        <button class="btn small" onclick="uploadTxt()">⬆️ Upload TXT</button>
+      </div>
+      <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
+        💡 Har line ek message hai. <code>#</code> se shuru hone wali line comment/skip hogi.
+      </div>
+    </div>
 
-<!-- PHOTOS -->
-<label style="margin-top:20px;">📸 Photos (<span id="pc">0</span>)</label>
-<div class="photo-grid" id="photos"></div>
-<div class="flex" style="margin-top:8px;">
-<input type="file" accept="image/*" multiple id="addPh">
-<button class="btn small" onclick="uploadPh()">➕ Add</button>
-</div>
+    <!-- PHOTOS -->
+    <div class="section-block">
+      <div class="section-title">
+        <span>📸 Alert Photos (<span id="pc">0</span>)</span>
+      </div>
+      <div class="photo-grid" id="photos"></div>
+      <div class="flex" style="margin-top:10px;">
+        <input type="file" accept="image/*" multiple id="addPh">
+        <button class="btn small" onclick="uploadPh()">➕ Add Photos</button>
+      </div>
 
-<!-- ROTATION -->
-<div class="mode-row" style="margin-top:12px;">
-<button id="mR" onclick="setMode('random')">🎲 Random</button>
-<button id="mS" onclick="setMode('sequential')">➡️ Sequential</button>
-</div>
+      <div class="mode-row" style="margin-top:12px;">
+        <button id="mR" onclick="setMode('random')">🎲 Random</button>
+        <button id="mS" onclick="setMode('sequential')">➡️ Sequential</button>
+      </div>
+    </div>
 
-<!-- ACTIONS -->
-<div class="flex" style="margin-top:16px;">
-<button class="btn danger" onclick="stopBot()" style="flex:1;">⏹ Stop Bot</button>
-<a href="/" class="btn" style="flex:1;text-align:center;text-decoration:none;">🏠 Home</a>
-</div>
+    <!-- ACTIONS -->
+    <div class="section-block">
+      <div class="flex">
+        <button class="btn danger" onclick="stopBot()" style="flex:1;">⏹ Stop Bot</button>
+        <a href="/" class="btn" style="flex:1;text-align:center;text-decoration:none;">🏠 Home</a>
+      </div>
+    </div>
 
-<!-- LOGS -->
-<label style="margin-top:16px;">📜 Logs</label>
-<div id="logs"></div>
-
-</div>
+    <!-- LOGS -->
+    <div class="section-block">
+      <div class="section-title"><span>📜 Live Console Logs</span></div>
+      <div id="logs"></div>
+    </div>
+  </div>
 </div>
 
 <script>
-const SID="{{ session_id }}";
+const SID = "{{ session_id }}";
 
-function fmt(s){s=s||0;const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60;return h?`${h}h ${m}m`:m?`${m}m ${r}s`:`${r}s`;}
-function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function fmt(s) {
+  s = s || 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${r}s` : `${r}s`;
+}
 
-async function refresh(){
-  try{
-    const d = await (await fetch("/api/status/"+SID)).json();
-    if(d.error) return;
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;"
+  }[c]));
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/status/" + encodeURIComponent(SID));
+    const d = await res.json();
+    if (!res.ok || d.error) return;
+
     document.getElementById("uid").innerText = d.uid || "-";
     document.getElementById("up").innerText = fmt(d.uptime);
     document.getElementById("locks").innerText = d.locks || 0;
     document.getElementById("nicklocks").innerText = d.nickname_locks || 0;
-    document.getElementById("mods").innerText = (d.modules_running||[]).join(", ") || "none";
+    document.getElementById("mods").innerText = (d.modules_running || []).join(", ") || "none";
 
     const st = document.getElementById("st");
-    st.innerText = (d.status||"").toUpperCase();
-    st.className = "status-" + (d.status==="running"?"ok":d.status==="error"?"err":"run");
+    const statusLower = (d.status || "").toLowerCase();
+    st.innerText = (d.status || "UNKNOWN").toUpperCase();
+    st.className = "stat-val status-" + (statusLower === "running" ? "ok" : statusLower === "error" ? "err" : "run");
 
     document.getElementById("pc").innerText = d.photos_count || 0;
     const g = document.getElementById("photos");
     g.innerHTML = "";
-    (d.photos||[]).forEach(n=>{
+    (d.photos || []).forEach(n => {
       const w = document.createElement("div");
       w.className = "thumb";
-      w.innerHTML = `<img src="/uploads/${SID}/${n}"><button class="del" onclick="delPh('${n}')">×</button>`;
+      w.innerHTML = `<img src="/uploads/${encodeURIComponent(SID)}/${encodeURIComponent(n)}"><button class="del" onclick="delPh('${esc(n)}')">×</button>`;
       g.appendChild(w);
     });
 
-    document.getElementById("mR").classList.toggle("active", d.rotation_mode==="random");
-    document.getElementById("mS").classList.toggle("active", d.rotation_mode==="sequential");
+    document.getElementById("mR").classList.toggle("active", d.rotation_mode === "random");
+    document.getElementById("mS").classList.toggle("active", d.rotation_mode === "sequential");
 
     const box = document.getElementById("logs");
-    box.innerHTML = (d.logs||[]).slice(-60).map(l=>{
-      const m = l.msg.toLowerCase();
-      const c = m.includes("error")||m.includes("fail")?"err":m.includes("✅")?"ok":m.includes("⚠️")?"warn":"";
-      return `<div class="${c}"><span class="t">[${l.t}]</span>${esc(l.msg)}</div>`;
+    box.innerHTML = (d.logs || []).slice(-60).map(l => {
+      const msg = String(l.msg || "");
+      const m = msg.toLowerCase();
+      const cls = (m.includes("error") || m.includes("fail") || m.includes("❌"))
+        ? "err"
+        : (msg.includes("✅") || m.includes("logged in"))
+          ? "ok"
+          : (msg.includes("⚠️") || m.includes("expire"))
+            ? "warn"
+            : "";
+      return `<div class="${cls}"><span class="t">[${esc(l.t || "")}]</span>${esc(msg)}</div>`;
     }).join("");
     box.scrollTop = box.scrollHeight;
-  }catch(e){}
+  } catch (e) {}
 }
 
-async function sendCmd(){
-  const i = document.getElementById("cmdInput");
-  const c = i.value.trim();
-  if(!c) return;
-  i.value = "";
-  await fetch("/api/command/"+SID, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({cmd:c})});
+async function sendCmd() {
+  const inp = document.getElementById("cmdInput");
+  const cmd = inp.value.trim();
+  if (!cmd) return;
+  inp.value = "";
+  await fetch("/api/command/" + encodeURIComponent(SID), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cmd })
+  });
   setTimeout(refresh, 400);
 }
 
-async function setMode(m){
-  await fetch("/api/rotation/"+SID, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({mode:m})});
+async function setMode(mode) {
+  await fetch("/api/rotation/" + encodeURIComponent(SID), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode })
+  });
   setTimeout(refresh, 300);
 }
 
-async function uploadPh(){
+async function uploadPh() {
   const inp = document.getElementById("addPh");
-  if(!inp.files.length) return;
+  if (!inp.files.length) return;
   const fd = new FormData();
-  Array.from(inp.files).forEach(f=>fd.append("photos",f));
-  await fetch("/api/photos/"+SID, {method:"POST", body:fd});
+  Array.from(inp.files).forEach(f => fd.append("photos", f));
+  await fetch("/api/photos/" + encodeURIComponent(SID), { method: "POST", body: fd });
   inp.value = "";
   setTimeout(refresh, 500);
 }
 
-async function delPh(n){
-  if(!confirm("Delete "+n+"?")) return;
-  await fetch(`/api/photos/${SID}/${encodeURIComponent(n)}`, {method:"DELETE"});
+async function delPh(name) {
+  if (!confirm("Delete " + name + "?")) return;
+  await fetch(`/api/photos/${encodeURIComponent(SID)}/${encodeURIComponent(name)}`, { method: "DELETE" });
   setTimeout(refresh, 400);
 }
 
-async function stopBot(){
-  if(!confirm("Stop bot?")) return;
-  await fetch("/api/stop/"+SID, {method:"POST"});
-  setTimeout(()=>location.href="/", 700);
+async function stopBot() {
+  if (!confirm("Stop bot?")) return;
+  await fetch("/api/stop/" + encodeURIComponent(SID), { method: "POST" });
+  setTimeout(() => { location.href = "/"; }, 700);
 }
 
-// ============ TXT ============
-async function loadTxts(){
-  try{
-    const d = await (await fetch("/api/txt_modules")).json();
+async function loadTxts() {
+  try {
+    const res = await fetch("/api/txt_modules");
+    const d = await res.json();
     const box = document.getElementById("txtList");
-    if(!d.modules || !d.modules.length){
-      box.innerHTML = "<i style='color:#667;'>No TXT modules — upload karo</i>";
+    if (!d.modules || !d.modules.length) {
+      box.innerHTML = "<i style='color:#667;'>No TXT modules — .txt file upload karo</i>";
       return;
     }
     box.innerHTML = d.modules.map(m =>
       `<div class="row" style="padding:6px 0;">
-        <span>📄 <b>${m.name}</b> · ${m.count} msgs</span>
-        <button class="btn small danger" onclick="delTxt('${m.name}')">×</button>
-       </div>`
+        <span>📄 <b>${esc(m.name)}</b> · ${esc(m.count)} msgs</span>
+        <button class="btn small danger" onclick="delTxt('${esc(m.name)}')">×</button>
+      </div>`
     ).join("");
-  }catch(e){}
+  } catch (e) {}
 }
 
-async function uploadTxt(){
-  const name = document.getElementById("txtName").value.trim();
-  const file = document.getElementById("txtFile").files[0];
-  if(!name || !file){
-    alert("❌ Name aur file dono chahiye");
+async function uploadTxt() {
+  const fileInp = document.getElementById("txtFile");
+  const file = fileInp.files[0];
+  if (!file) {
+    alert("❌ Pehle ek .txt file select karo");
     return;
   }
   const fd = new FormData();
-  fd.append("name", name);
   fd.append("file", file);
-  const r = await fetch("/api/upload_txt", {method:"POST", body:fd});
-  const d = await r.json();
-  if(!d.ok){
-    alert("❌ " + (d.error || "fail"));
+  const res = await fetch("/api/upload_txt", { method: "POST", body: fd });
+  const d = await res.json();
+  if (!res.ok || !d.ok) {
+    alert("❌ " + (d.error || "Upload fail"));
     return;
   }
   alert(`✅ Uploaded: ${d.name}.txt (${d.lines} lines)`);
-  document.getElementById("txtName").value = "";
-  document.getElementById("txtFile").value = "";
+  fileInp.value = "";
   loadTxts();
   refresh();
 }
 
-async function delTxt(name){
-  if(!confirm("Delete " + name + ".txt ?")) return;
-  await fetch("/api/txt/" + encodeURIComponent(name), {method:"DELETE"});
+async function delTxt(name) {
+  if (!confirm("Delete " + name + ".txt ?")) return;
+  await fetch("/api/txt/" + encodeURIComponent(name), { method: "DELETE" });
   loadTxts();
   refresh();
 }
 
-document.getElementById("cmdInput").addEventListener("keydown", e=>{if(e.key==="Enter") sendCmd();});
+document.getElementById("cmdInput").addEventListener("keydown", e => {
+  if (e.key === "Enter") sendCmd();
+});
 
 refresh();
 loadTxts();
